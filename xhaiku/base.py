@@ -6,11 +6,6 @@ from functools import partial
 from collections.abc import Sequence
 import jax.numpy as jnp
 
-class ModelBox(hk.Module):
-    def __init__(self, name = None):
-        super().__init__(name)
-        pass
-
 haiku_model = Type[hk.Module]
 rngtype = jax.Array
 d_type = jnp.dtype|None
