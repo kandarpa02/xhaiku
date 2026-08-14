@@ -218,7 +218,13 @@ Creates and initializes a Haiku model transformation with automatic parameter in
 
 **Returns:**
 
-A callable that accepts a Haiku module class and returns a `Bucket` instance.
+A setup callable. When called with a Haiku module class, it returns a `Bucket` instance with initialized parameters and forward function.
+
+**Return Callable Signature:**
+
+```python
+setup_fn(module: haiku_model) -> Bucket
+```
 
 **Raises:**
 
@@ -227,9 +233,12 @@ A callable that accepts a Haiku module class and returns a `Bucket` instance.
 **Example:**
 
 ```python
+# Step 1: Create the setup function
 rng = jax.random.PRNGKey(0)
 init = transform(rng, input_shape=(784,), dtype=jnp.float32)
-model = init(MyModel)
+
+# Step 2: Use it to initialize a model (returns Bucket)
+model = init(MyModel)  # model is a Bucket with .params and .forward
 ```
 
 #### `Bucket`

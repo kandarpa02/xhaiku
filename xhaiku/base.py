@@ -20,8 +20,8 @@ def transform(
 
     This function provides a small wrapper around :func:`haiku.transform`.
     Given a random key and an expected input shape, it constructs the model,
-    initializes its parameters using a dummy input, and returns a setup
-    function that can be used to create an initialized :class:`Bucket`.
+    initializes its parameters using a dummy input, and returns a setup function
+    that can be used to create an initialized :class:`Bucket`.
 
     The returned setup function accepts a Haiku module class or callable.
     The module is instantiated internally, transformed with
@@ -36,16 +36,17 @@ def transform(
             the default dtype for the created array.
 
     Returns:
-        A callable that accepts a Haiku module and returns a :class:`Bucket`
-        containing the initialized parameters and a callable for applying
-        the transformed model.
+        A callable (setup function) that accepts a Haiku module class and 
+        returns a :class:`Bucket` containing the initialized parameters and 
+        a forward function for applying the transformed model.
 
     Raises:
         ValueError: If ``rng`` is not a JAX array of the expected type.
 
     Example:
+        >>> rng = jax.random.PRNGKey(0)
         >>> init = transform(rng, input_shape=(32, 128))
-        >>> model = init(MyModel)
+        >>> model = init(MyModel)  # Returns Bucket with .params and .forward
         >>> output = model.forward(x, params=model.params)
 
     Note:
