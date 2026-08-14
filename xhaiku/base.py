@@ -1,17 +1,15 @@
-from abc import ABC
 import haiku as hk
 import jax
 from typing import Type, Callable
 from dataclasses import dataclass
-from functools import partial
 from collections.abc import Sequence
 import jax.numpy as jnp
 from .typing import *
 
 @dataclass
 class Bucket:
-    params:dict
-    forward:Callable
+    params: PyTree
+    forward: Callable
 
 def transform(
     rng: rngtype,
@@ -56,18 +54,19 @@ def transform(
         by the returned model.
     """
     
-    if not isinstance(rng, rngtype):
+    if not isinstance(rng, jax.Array):
         raise ValueError(f"'rng' has to be jax.Array, but found '{type(rng)}'")
 
 
-    def _model_setup(module:haiku_model):
-        def f(*args):
-            return module()(*args)
+    def _model_setup(module: haiku_model):
+        def f(x):
+            return module()(x)
         func = hk.transform(f)
 
         dummy_input = jnp.zeros(shape=input_shape, dtype=dtype)
         params = func.init(rng, dummy_input)
-        apply = lambda *args, params:func.apply(params, rng, *args)
+        # Apply function with optional RNG (None for deterministic inference)
+        apply = lambda x, params, rng_key=None: func.apply(params, rng_key, x)
         base_module = Bucket(params, apply)
         return base_module
 
