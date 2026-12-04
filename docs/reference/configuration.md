@@ -1,0 +1,159 @@
+---
+title: Configuration
+description: Trainer configuration and runtime contracts.
+---
+
+# Configuration
+
+xhaiku has no configuration file and no environment variables. All
+configuration is passed as Python objects to `transform`, `Checkpoint`, and
+`trainer`.
+
+## `TrainConfig`
+
+```python
+from xhaiku.training_tools import TrainConfig
+
+config = TrainConfig(
+    num_epochs=10,
+    log_interval=10,
+    checkpoint_interval=1,
+    checkpoint_dir="./checkpoints",
+)
+```
+
+| Field | Default | Behavior |
+| --- | --- | --- |
+| `num_epochs` | `10` | The loop runs from `checkpoint.epoch` to `num_epochs - 1`. This is a total target, not an increment. |
+| `log_interval` | `10` | A per-step log is printed when `(step + 1) % log_interval == 0`. Must be positive. |
+| `checkpoint_interval` | `1` | A checkpoint is saved when `checkpoint_dir` is set and `(epoch + 1) % checkpoint_interval == 0`. Must be positive. |
+| `checkpoint_dir` | `None` | Directory passed to `Checkpoint.save`. `None` disables disk writes. |
+
+## Model configuration
+
+The model is configured by the Haiku module itself and by the arguments to
+`transform`:
+
+```python
+model = transform(
+    rng=jax.random.PRNGKey(0),
+    input_shape=(1, 784),
+    dtype=jnp.float32,
+)(MyModule)
+```
+
+- `rng` must be a `jax.Array`.
+- `input_shape` is the exact dummy input shape.
+- `dtype=None` uses the JAX default dtype.
+
+## Dataloader contract
+
+```python
+# A list of batches is re-iterable across epochs.
+train_loader = [batch for batch in data]
+```
+
+- Each loader must be an iterable of batches, not a function.
+- The trainer iterates it directly once per epoch.
+- A loader function raises `TypeError: 'function' object is not iterable`.
+- A generator object works for one epoch and is then exhausted. Wrap a
+  generator in `list(...)` if you need multiple epochs.
+- The first loader is training data; the second is validation data.
+- Only the first two loaders are used.
+- Each loader should contain at least one batch per epoch.
+
+## Batch contract
+
+Metrics are updated only for these batch shapes:
+
+```python
+# Tuple or list with at least two items
+(x, y)
+
+# Dictionary with x and y keys
+{"x": x, "y": y}
+```
+
+The loss function receives the batch unchanged. It is responsible for
+interpreting the contents.
+
+## Loss contract
+
+```python
+def loss_fn(params, batch, apply_fn):
+    ...
+    return scalar_loss
+```
+
+The trainer calls `jax.value_and_grad` on a function that delegates to this
+loss. `apply_fn` is the JIT-compiled model apply function.
+
+## Optimizer contract
+
+The optimizer must provide:
+
+```python
+opt_state = optimizer.init(params)
+updates, opt_state = optimizer.update(grads, opt_state, params)
+```
+
+The trainer applies updates as `params + updates` with
+`jax.tree_util.tree_map`. Optax optimizers follow this convention.
+
+## Metric contract
+
+A metric must provide:
+
+```python
+metric.reset_state()
+metric.update(predictions, targets)
+value = metric.result()
+metric.name
+```
+
+The trainer stores values as `train_<name>` and `val_<name>` in the metrics
+history.
+
+## Checkpoint configuration
+
+A checkpoint can be created with any of these fields:
+
+```python
+Checkpoint(
+    params=params,
+    optimizer_state=opt_state,
+    scheduler_state=None,
+    step=0,
+    epoch=0,
+    extras={},
+    metadata={},
+)
+```
+
+The trainer reads `params`, `optimizer_state`, `epoch`, `step`,
+`scheduler_state`, and `extras["metrics_history"]`. It does not preserve other
+extras or metadata.
+
+## Device selection
+
+xhaiku does not configure devices. JAX selects available devices according to
+the installed JAX build and environment. Check with:
+
+```python
+import jax
+print(jax.devices())
+```
+
+## Version
+
+The package version is defined in two places and both currently report
+`0.1.0`:
+
+- `pyproject.toml`: `[project].version`
+- `xhaiku/__init__.py`: `__version__`
+
+## No hidden state
+
+The trainer does not use global state, singletons, or implicit configuration
+files. Two calls with the same arguments and the same initial checkpoint start
+from the same state, subject to JAX's own random-number behavior.

@@ -1,0 +1,291 @@
+---
+title: API reference
+description: Public xhaiku functions, classes, and methods.
+---
+
+# API reference
+
+## Package exports
+
+```python
+from xhaiku import Bucket, Checkpoint, transform
+```
+
+| Name | Kind | Defined in |
+| --- | --- | --- |
+| `transform` | function | `xhaiku/base.py` |
+| `Bucket` | dataclass | `xhaiku/base.py` |
+| `Checkpoint` | dataclass | `xhaiku/training_tools/checkpoint.py` |
+| `__version__` | string | `xhaiku/__init__.py` |
+| `__author__` | string | `xhaiku/__init__.py` |
+
+`__version__` is `"0.1.0"` and `__author__` is `"Kandarpa Sarkar"`.
+
+## `transform`
+
+```python
+transform(
+    rng: rngtype,
+    input_shape: Sequence[int],
+    dtype: d_type = None,
+) -> Callable[[haiku_model], Bucket]
+```
+
+Creates a setup function that initializes a Haiku module.
+
+| Parameter | Type | Description |
+| --- | --- | --- |
+| `rng` | `jax.Array` | JAX random key used for parameter initialization. |
+| `input_shape` | `Sequence[int]` | Exact shape of the dummy input passed to the module. |
+| `dtype` | `jnp.dtype or None` | Optional dtype for the dummy input. `None` uses the JAX default. |
+
+**Returns:** A callable `setup(module)` that returns a `Bucket`.
+
+**Raises:** `ValueError` if `rng` is not a `jax.Array`.
+
+```python
+import jax
+from xhaiku import transform
+
+setup = transform(jax.random.PRNGKey(0), input_shape=(1, 784))
+model = setup(MyModule)
+```
+
+The module class is constructed with no arguments. Parameters are initialized
+from `rng` and `jnp.zeros(input_shape, dtype=dtype)`.
+
+## `Bucket`
+
+```python
+@dataclass
+class Bucket:
+    params: PyTree
+    forward: Callable
+```
+
+| Attribute | Type | Description |
+| --- | --- | --- |
+| `params` | `PyTree` | Initialized model parameters. |
+| `forward` | `Callable` | Applies the transformed module. |
+
+`forward` has the effective signature:
+
+```python
+forward(x, params, rng_key=None)
+```
+
+Call it with keyword parameters:
+
+```python
+output = model.forward(x, params=model.params)
+```
+
+The `rng_key` is passed through to `hk.transform(...).apply`. Use `None` for
+deterministic modules and provide a key for modules that use randomness.
+
+## `trainer`
+
+```python
+trainer(
+    model_apply: Callable,
+    loss_fn: Callable,
+    optimizer,
+    dataloaders: List[Iterable],
+    checkpoint: Checkpoint,
+    config: Optional[TrainConfig] = None,
+    metrics: Optional[List[Metric]] = None,
+) -> Checkpoint
+```
+
+High-level training loop.
+
+| Parameter | Contract |
+| --- | --- |
+| `model_apply` | Callable `(x, params=...) -> output`. Wrapped in `jax.jit` by the trainer. |
+| `loss_fn` | Callable `(params, batch, apply_fn) -> scalar loss`. |
+| `optimizer` | Object with `.init(params)` and `.update(grads, opt_state, params)`. |
+| `dataloaders` | `[train_loader, val_loader]`. First is required; second is optional. Each is an iterable of batches that the trainer iterates once per epoch. |
+| `checkpoint` | Initial `Checkpoint`; must not be `None`. |
+| `config` | `TrainConfig`; defaults to `TrainConfig()`. |
+| `metrics` | Optional list of `Metric` objects; defaults to `[]`. |
+
+**Returns:** A final `Checkpoint` with parameters, optimizer state, step, epoch,
+configuration, metrics history, and completion metadata.
+
+**Raises:**
+
+- `ValueError` if `dataloaders` is empty.
+- `ValueError` if `checkpoint` is `None`.
+- `ZeroDivisionError` if `log_interval` or `checkpoint_interval` is `0`.
+
+The trainer does not shuffle or batch data, apply a scheduler, perform early
+stopping, or pass an RNG key to `model_apply`.
+
+!!! warning "Pass iterables, not loader functions"
+
+    The trainer iterates each dataloader directly. A function raises
+    `TypeError: 'function' object is not iterable`, and a generator object is
+    exhausted after one epoch. Use a list or another re-iterable object.
+
+## `TrainConfig`
+
+```python
+@dataclass
+class TrainConfig:
+    num_epochs: int = 10
+    log_interval: int = 10
+    checkpoint_interval: int = 1
+    checkpoint_dir: Optional[str] = None
+```
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `num_epochs` | `int` | `10` | Total target epoch count. |
+| `log_interval` | `int` | `10` | Print a step log every N training batches. Must be positive. |
+| `checkpoint_interval` | `int` | `1` | Save every N epochs when `checkpoint_dir` is set. Must be positive. |
+| `checkpoint_dir` | `str or None` | `None` | Directory for checkpoint archives. `None` disables saving. |
+
+## `Checkpoint`
+
+```python
+@dataclass
+class Checkpoint:
+    params: PyTree
+    optimizer_state: PyTree | None = None
+    scheduler_state: PyTree | None = None
+    step: int = 0
+    epoch: int = 0
+    extras: dict = field(default_factory=dict)
+    metadata: dict = field(default_factory=dict)
+```
+
+| Attribute | Type | Default | Description |
+| --- | --- | --- | --- |
+| `params` | `PyTree` | required | Model parameters. |
+| `optimizer_state` | `PyTree or None` | `None` | Optimizer state. |
+| `scheduler_state` | `PyTree or None` | `None` | Scheduler state carried through checkpoints. |
+| `step` | `int` | `0` | Global training step. |
+| `epoch` | `int` | `0` | Current epoch. |
+| `extras` | `dict` | `{}` | Application-specific data, including metrics history. |
+| `metadata` | `dict` | `{}` | Descriptive metadata. |
+
+### `Checkpoint.update`
+
+```python
+update(
+    *,
+    params=None,
+    optimizer_state=None,
+    scheduler_state=None,
+    step=None,
+    epoch=None,
+    extras=None,
+) -> None
+```
+
+Updates the supplied fields in place. `metadata` is not accepted.
+
+### `Checkpoint.to_dict`
+
+```python
+to_dict() -> dict
+```
+
+Returns `dataclasses.asdict(self)`.
+
+### `Checkpoint.save`
+
+```python
+save(directory) -> pathlib.Path
+```
+
+Creates `directory` if needed, writes `epoch_XXXX.zip`, and returns the path.
+The archive contains one `checkpoint.bin` entry with a pickled dictionary.
+
+### `Checkpoint.load`
+
+```python
+@classmethod
+load(path) -> Checkpoint
+```
+
+Reads an `epoch_XXXX.zip` archive and returns a `Checkpoint`. Uses
+`pickle.loads`; only load trusted files.
+
+## Metrics
+
+All metrics subclass `Metric`:
+
+```python
+class Metric(ABC):
+    def __init__(self, name: str = "metric"): ...
+    def update(self, *args, **kwargs) -> None: ...
+    def result(self) -> float | jnp.ndarray: ...
+    def reset_state(self) -> None: ...
+    def __call__(self, *args, **kwargs) -> float | jnp.ndarray: ...
+```
+
+`Metric.__call__` resets, updates, and returns the result.
+
+### Classification metrics
+
+| Class | Constructor | `update` arguments |
+| --- | --- | --- |
+| `Accuracy` | `Accuracy(name="accuracy")` | `y_pred, y_true` |
+| `CategoricalAccuracy` | `CategoricalAccuracy(name="categorical_accuracy")` | `y_pred, y_true` |
+| `BinaryAccuracy` | `BinaryAccuracy(threshold=0.5, name="binary_accuracy")` | `y_pred, y_true` |
+| `TopKAccuracy` | `TopKAccuracy(k=5, name="top_k_accuracy")` | `y_pred, y_true` |
+| `Precision` | `Precision(threshold=0.5, name="precision")` | `y_pred, y_true` |
+| `Recall` | `Recall(threshold=0.5, name="recall")` | `y_pred, y_true` |
+| `AUC` | `AUC(name="auc")` | `y_pred, y_true` |
+
+`Accuracy` accepts logits with shape `(batch, classes)` or class indices.
+Targets are class indices. `TopKAccuracy` requires two-dimensional predictions.
+`Precision` and `Recall` threshold only when predictions fall outside `[0, 1]`.
+
+### Regression metrics
+
+| Class | Constructor | `update` arguments |
+| --- | --- | --- |
+| `Mean` | `Mean(name="mean")` | `values` |
+| `MeanSquaredError` | `MeanSquaredError(name="mse")` | `y_pred, y_true` |
+| `MeanAbsoluteError` | `MeanAbsoluteError(name="mae")` | `y_pred, y_true` |
+
+`MeanSquaredError` and `MeanAbsoluteError` average over all prediction
+elements, not over batch items.
+
+!!! warning "`Mean` is not a trainer metric"
+
+    `trainer` calls `metric.update(predictions, targets)`. `Mean.update` takes a
+    single `values` argument, so `Mean` works for one-off evaluation but raises
+    `TypeError` if passed in `metrics=[...]`.
+
+## `distributed_trainer`
+
+```python
+distributed_trainer(
+    model_apply,
+    loss_fn,
+    optimizer,
+    dataloaders,
+    checkpoint,
+    config=None,
+    strategy="data_parallel",
+) -> Checkpoint
+```
+
+Exported but not implemented. Calling it raises `NotImplementedError`.
+
+## Type aliases
+
+```python
+from xhaiku.typing import PyTree, Transformed, d_type, haiku_model, rngtype
+```
+
+| Alias | Definition |
+| --- | --- |
+| `Transformed` | `Union[Callable, dict[jax.Array]]` |
+| `haiku_model` | `Type[hk.Module]` |
+| `rngtype` | `jax.Array` |
+| `d_type` | `jnp.dtype or None` |
+| `PyTree` | Recursive union of `jax.Array`, `dict[str, PyTree]`, `list[PyTree]`, and `tuple[PyTree, ...]` |

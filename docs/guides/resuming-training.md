@@ -1,0 +1,155 @@
+---
+title: Resuming training
+description: Load a checkpoint and continue a training run.
+---
+
+# Resuming training
+
+Checkpoints contain the model parameters, optimizer state, current step, and
+current epoch. Loading one restores the training state.
+
+## 1. Load the checkpoint
+
+```python
+from pathlib import Path
+
+from xhaiku.training_tools import Checkpoint, TrainConfig, trainer
+
+checkpoint_path = Path("./checkpoints/epoch_0003.zip")
+restored = Checkpoint.load(checkpoint_path)
+
+print(restored.epoch)  # 3
+print(restored.step)   # global step at the end of epoch 3
+```
+
+## 2. Set the total epoch target
+
+`TrainConfig.num_epochs` is the total number of epochs you want the run to
+reach, not the number of additional epochs.
+
+```python
+config = TrainConfig(
+    num_epochs=10,          # run through epoch 10
+    log_interval=10,
+    checkpoint_interval=1,
+    checkpoint_dir="./checkpoints",
+)
+```
+
+With `restored.epoch == 3`, the trainer runs epochs 4 through 10.
+
+## 3. Continue training
+
+```python
+result = trainer(
+    model.forward,
+    loss_fn,
+    optimizer,
+    [train_loader, val_loader],
+    checkpoint=restored,
+    config=config,
+    metrics=metrics,
+)
+```
+
+The trainer reuses `restored.optimizer_state` when it is present. If it is
+`None`, the trainer initializes a fresh optimizer state from the optimizer and
+the restored parameters.
+
+## Complete example
+
+This example matches the [Basic MLP example](../examples/basic-mlp.md). Run
+that example first to create `./checkpoints/epoch_0003.zip`, then run this
+script from the same directory. The model architecture must match the saved
+parameters.
+
+```python
+import jax
+import jax.numpy as jnp
+import haiku as hk
+import optax
+
+from xhaiku import transform
+from xhaiku.training_tools import Accuracy, Checkpoint, TrainConfig, trainer
+
+
+class MLP(hk.Module):
+    def __call__(self, x):
+        x = hk.Linear(256)(x)
+        x = jax.nn.relu(x)
+        x = hk.Linear(128)(x)
+        x = jax.nn.relu(x)
+        return hk.Linear(10)(x)
+
+
+def make_batches(steps, seed):
+    for step in range(steps):
+        key = jax.random.fold_in(jax.random.PRNGKey(seed), step)
+        x = jax.random.normal(key, (32, 784))
+        y = jax.random.randint(
+            jax.random.fold_in(key, 1), (32,), 0, 10
+        )
+        yield x, y
+
+
+def loss_fn(params, batch, apply_fn):
+    x, y = batch
+    logits = apply_fn(x, params=params)
+    return jnp.mean(
+        optax.softmax_cross_entropy_with_integer_labels(logits, y)
+    )
+
+
+rng = jax.random.PRNGKey(42)
+model = transform(rng, input_shape=(1, 784))(MLP)
+optimizer = optax.adam(1e-3)
+
+restored = Checkpoint.load("./checkpoints/epoch_0003.zip")
+
+config = TrainConfig(
+    num_epochs=10,
+    log_interval=10,
+    checkpoint_interval=1,
+    checkpoint_dir="./checkpoints",
+)
+
+result = trainer(
+    model.forward,
+    loss_fn,
+    optimizer,
+    [list(make_batches(50, 1)), list(make_batches(10, 2))],
+    checkpoint=restored,
+    config=config,
+    metrics=[Accuracy(name="accuracy")],
+)
+
+print(f"Finished at epoch {result.epoch}, step {result.step}")
+```
+
+## Important details
+
+- The checkpoint filename is based on the epoch: `epoch_0003.zip` corresponds
+  to `epoch == 3`.
+- Saving another checkpoint with the same epoch overwrites the file.
+- The final checkpoint uses `epoch=config.num_epochs`.
+- If `config.num_epochs` is less than or equal to `restored.epoch`, the loop
+  performs no training and returns a final checkpoint with the configured epoch.
+- Only `extras["metrics_history"]` is read from the restored checkpoint.
+  Arbitrary extras and metadata are not preserved.
+- The resumed run needs re-iterable dataloaders, because the trainer iterates
+  them once per epoch. The example wraps generator output in `list(...)`.
+
+## Starting from a checkpoint but a new optimizer
+
+If you intentionally want a fresh optimizer state, clear it before training:
+
+```python
+restored.optimizer_state = None
+```
+
+The trainer will call `optimizer.init(restored.params)`.
+
+## Security
+
+`Checkpoint.load` uses `pickle`. Only load checkpoints you created or otherwise
+trust.

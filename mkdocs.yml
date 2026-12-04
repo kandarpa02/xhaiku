@@ -1,0 +1,130 @@
+site_name: xhaiku
+site_description: Hassle-free machine learning with Haiku and JAX.
+site_author: Kandarpa Sarkar
+site_url: https://kandarpa02.github.io/xhaiku/
+site_dir: build/site
+
+repo_url: https://github.com/kandarpa02/xhaiku
+repo_name: kandarpa02/xhaiku
+edit_uri: edit/main/docs/
+
+copyright: Copyright &copy; 2026 Kandarpa Sarkar
+
+theme:
+  name: material
+  language: en
+  logo: assets/logo.svg
+  favicon: assets/favicon.svg
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-night
+        name: Switch to light mode
+  features:
+    - navigation.instant
+    - navigation.instant.progress
+    - navigation.tracking
+    - navigation.sections
+    - navigation.indexes
+    - navigation.top
+    - navigation.footer
+    - content.action.edit
+    - content.action.view
+    - content.code.copy
+    - content.code.select
+    - search.suggest
+    - search.highlight
+    - search.share
+    - toc.follow
+  font:
+    text: Inter
+    code: JetBrains Mono
+  icon:
+    repo: fontawesome/brands/github
+
+extra:
+  generator: false
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/kandarpa02/xhaiku
+      name: xhaiku on GitHub
+
+extra_css:
+  - stylesheets/extra.css
+
+plugins:
+  - search:
+      lang: en
+      separator: '[\s\-\.]+'
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - def_list
+  - footnotes
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+      toc_depth: 3
+      title: On this page
+  - pymdownx.caret
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+      line_spans: __span
+      pygments_lang_class: true
+  - pymdownx.inlinehilite
+  - pymdownx.keys
+  - pymdownx.mark
+  - pymdownx.smartsymbols
+  - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.tasklist:
+      custom_checkbox: true
+  - pymdownx.tilde
+
+nav:
+  - Home: index.md
+  - Getting started:
+      - getting-started/index.md
+      - Installation: getting-started/installation.md
+      - Quick start: getting-started/quickstart.md
+      - Project structure: getting-started/project-structure.md
+  - Concepts:
+      - concepts/index.md
+      - Architecture: concepts/architecture.md
+      - Model transformation: concepts/model-transformation.md
+      - Training loop: concepts/training-loop.md
+      - Metrics: concepts/metrics.md
+      - Checkpoints: concepts/checkpoints.md
+  - Guides:
+      - guides/index.md
+      - Training a model: guides/training.md
+      - Resuming training: guides/resuming-training.md
+      - Custom metrics: guides/custom-metrics.md
+      - Checkpoint management: guides/checkpoints.md
+      - Troubleshooting: guides/troubleshooting.md
+  - Examples:
+      - examples/index.md
+      - Basic MLP: examples/basic-mlp.md
+      - Custom metric: examples/custom-metric.md
+      - Resuming training: examples/resume-training.md
+      - JAX transformations: examples/jax-transformations.md
+  - Reference:
+      - reference/index.md
+      - API reference: reference/api.md
+      - Configuration: reference/configuration.md
+      - Type system: reference/types.md
+  - Contributing: contributing.md

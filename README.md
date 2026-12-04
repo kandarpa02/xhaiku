@@ -1,7 +1,7 @@
 # xhaiku
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/downloads/)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![JAX 0.10.2](https://img.shields.io/badge/JAX-0.10.2-brightgreen.svg)](https://github.com/google/jax)
 [![Haiku 0.0.16](https://img.shields.io/badge/Haiku-0.0.16-brightgreen.svg)](https://github.com/deepmind/dm-haiku)
 
@@ -20,6 +20,7 @@ A high-level, hassle-free machine learning library built on top of DeepMind's Ha
     - [Metrics](#metrics)
   - [Type System](#type-system)
 - [Examples](#examples)
+- [Documentation](#documentation)
 - [Contributing](#contributing)
 - [License](#license)
 
@@ -28,26 +29,24 @@ A high-level, hassle-free machine learning library built on top of DeepMind's Ha
 - **Simplified Model Transformation**: Effortless conversion of Haiku modules to transformed functions with automatic parameter initialization
 - **High-Level Training Loop**: Comprehensive trainer that handles training loops, metrics computation, and checkpointing automatically
 - **Comprehensive Metrics System**: Keras-like metric classes for tracking accuracy, loss, and custom metrics during training
-- **Checkpoint Management**: Built-in checkpoint saving and loading with support for optimizer and scheduler states
+- **Checkpoint Management**: Built-in checkpoint saving and loading with optimizer and scheduler state persistence
 - **Type Safety**: Comprehensive type annotations using JAX and Haiku types
 - **JAX Integration**: Full compatibility with JAX transformations (jit, vmap, grad)
-- **Flexible Training State**: Support for custom optimizer states, learning rate schedulers, and application-specific metadata
+- **Flexible Training State**: Support for custom optimizer states and application-specific checkpoint data
 - **Minimal Boilerplate**: Write neural network code without managing initialization, apply functions, or training loops separately
 
 ## Installation
 
-### From PyPI (when published)
+### From PyPI
 
-```bash
-pip install xhaiku
-```
+xhaiku is not currently published on PyPI. Use the source installation below.
 
 ### From Source
 
 Clone the repository and install in development mode:
 
 ```bash
-git clone https://github.com/yourusername/xhaiku.git
+git clone https://github.com/kandarpa02/xhaiku.git
 cd xhaiku
 pip install -e .
 ```
@@ -92,12 +91,15 @@ optimizer = optax.adam(learning_rate=1e-3)
 def loss_fn(params, batch, apply_fn):
     x, y = batch
     logits = apply_fn(x, params=params)
-    return jnp.mean((logits - y) ** 2)
+    return jnp.mean(
+        optax.softmax_cross_entropy_with_integer_labels(logits, y)
+    )
 
-# Create data loaders
-def train_loader():
-    for _ in range(100):
-        yield (jnp.ones((32, 784)), jnp.zeros((32, 10)))
+# Create a re-iterable data loader (the trainer iterates it directly)
+train_loader = [
+    (jnp.ones((32, 784)), jnp.zeros((32,), dtype=jnp.int32))
+    for _ in range(100)
+]
 
 # Create checkpoint and train
 initial_checkpoint = Checkpoint(
@@ -271,7 +273,7 @@ trainer(
     model_apply: Callable,
     loss_fn: Callable,
     optimizer,
-    dataloaders: List[Callable],
+    dataloaders: List[Iterable],
     checkpoint: Checkpoint,
     config: Optional[TrainConfig] = None,
     metrics: Optional[List[Metric]] = None,
@@ -285,7 +287,7 @@ trainer(
 | `model_apply` | `Callable` | JIT-compiled model forward function |
 | `loss_fn` | `Callable` | Loss function: `(params, batch, apply_fn) -> loss` |
 | `optimizer` | Optax optimizer | Optimizer instance with `.init()` and `.update()` methods |
-| `dataloaders` | `List[Callable]` | `[train_loader, val_loader, ...]` - each yields batches |
+| `dataloaders` | `List[Iterable]` | `[train_loader, val_loader, ...]` - re-iterable batch containers, not loader functions |
 | `checkpoint` | `Checkpoint` | Initial checkpoint with params and optimizer state |
 | `config` | `TrainConfig` | Training configuration (epochs, logging, checkpoints) |
 | `metrics` | `List[Metric]` | Optional list of metrics to track during training |
@@ -297,13 +299,12 @@ trainer(
 **Example:**
 
 ```python
-from xhaiku.training_tools import trainer, TrainConfig, Checkpoint, Accuracy, Mean
+from xhaiku.training_tools import trainer, TrainConfig, Checkpoint, Accuracy
 import optax
 
 # Define metrics
 metrics = [
     Accuracy(name="accuracy"),
-    Mean(name="loss"),
 ]
 
 # Setup training
@@ -582,7 +583,7 @@ import jax.numpy as jnp
 import haiku as hk
 import optax
 from xhaiku import transform, Bucket
-from xhaiku.training_tools import trainer, TrainConfig, Checkpoint, Accuracy, Mean
+from xhaiku.training_tools import trainer, TrainConfig, Checkpoint, Accuracy
 
 # Define model
 class MLP(hk.Module):
@@ -605,17 +606,20 @@ optimizer = optax.adam(learning_rate=1e-3)
 def loss_fn(params, batch, apply_fn):
     x, y = batch
     logits = apply_fn(x, params=params)
-    # One-hot encode y if needed
-    return jnp.mean((logits - y) ** 2)
+    return jnp.mean(
+        optax.softmax_cross_entropy_with_integer_labels(logits, y)
+    )
 
-# Create data loaders (generators that yield (x, y) batches)
-def train_loader():
-    for _ in range(100):
-        yield (jnp.ones((32, 784)), jnp.zeros((32, 10)))
+# Create re-iterable data loaders (the trainer iterates them directly)
+train_loader = [
+    (jnp.ones((32, 784)), jnp.zeros((32,), dtype=jnp.int32))
+    for _ in range(100)
+]
 
-def val_loader():
-    for _ in range(20):
-        yield (jnp.ones((32, 784)), jnp.zeros((32, 10)))
+val_loader = [
+    (jnp.ones((32, 784)), jnp.zeros((32,), dtype=jnp.int32))
+    for _ in range(20)
+]
 
 # Setup training
 config = TrainConfig(
@@ -628,7 +632,6 @@ config = TrainConfig(
 # Create metrics
 metrics = [
     Accuracy(name="accuracy"),
-    Mean(name="loss"),
 ]
 
 # Create initial checkpoint
@@ -693,7 +696,7 @@ print(f"Resuming from epoch {resumed_checkpoint.epoch}, step {resumed_checkpoint
 
 # Continue training
 config = TrainConfig(
-    num_epochs=10,  # Train 7 more epochs
+    num_epochs=10,  # Total target: train through epoch 10
     checkpoint_dir="./checkpoints"
 )
 
@@ -813,13 +816,67 @@ checkpoint = Checkpoint(
 )
 ```
 
+## Documentation
+
+The documentation site is built with [MkDocs](https://www.mkdocs.org/) and
+[Material for MkDocs](https://squidfunk.github.io/mkdocs-material/), and is
+published to GitHub Pages:
+
+**https://kandarpa02.github.io/xhaiku/**
+
+### Preview locally
+
+Install the documentation dependencies and start the live-reloading server:
+
+```bash
+python -m venv .venv
+# Windows: .venv\Scripts\activate
+# macOS/Linux: source .venv/bin/activate
+python -m pip install -r requirements-docs.txt
+mkdocs serve
+```
+
+Open <http://127.0.0.1:8000/>. The site rebuilds when files under `docs/`
+change.
+
+### Build strictly
+
+```bash
+mkdocs build --strict
+```
+
+Strict mode fails on broken internal links, missing navigation targets, and
+other warnings. Run it before opening a pull request.
+
+### Contributing to the documentation
+
+- Markdown sources live in `docs/`.
+- Navigation and theme settings live in `mkdocs.yml`.
+- Add every new page to the `nav` section in `mkdocs.yml`.
+- Link between pages with relative paths, for example
+  `../concepts/checkpoints.md`.
+- Do not document behavior that is not implemented in the source code.
+- Keep code examples copyable and self-contained.
+
+### Deployment
+
+The workflow at `.github/workflows/deploy.yml` builds the site with
+`mkdocs build --strict` and deploys it using the official GitHub Pages
+deployment actions. It runs on every push to `main` and can also be started
+manually from the Actions tab.
+
+To enable publishing, open **Settings → Pages** and set **Source** to
+**GitHub Actions**. No `gh-pages` branch or local deployment command is needed.
+If the workflow ran before Pages was enabled, re-run the “Deploy documentation”
+workflow once.
+
 ## Contributing
 
 Contributions are welcome! Please follow these guidelines:
 
 1. Fork the repository
 2. Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. Make your changes and add tests
+3. Make your changes and update the documentation if the public API changes
 4. Commit your changes (`git commit -m 'Add amazing feature'`)
 5. Push to the branch (`git push origin feature/amazing-feature`)
 6. Open a Pull Request
@@ -827,18 +884,22 @@ Contributions are welcome! Please follow these guidelines:
 ### Development Setup
 
 ```bash
-# Install in editable mode with dev dependencies
-pip install -e ".[dev]"
+# Install the package in editable mode
+pip install -e .
 
-# Run tests
-pytest tests/
+# Install the documentation toolchain
+pip install -r requirements-docs.txt
 
-# Format code
-black xhaiku/
+# Preview the documentation
+mkdocs serve
 
-# Run linter
-flake8 xhaiku/
+# Verify the documentation build
+mkdocs build --strict
 ```
+
+The repository does not currently include a test suite or lint configuration.
+If you add behavior, add focused tests and document how to run them in your pull
+request.
 
 ## Troubleshooting
 
@@ -848,16 +909,20 @@ flake8 xhaiku/
 - Ensure you're passing a JAX random key created with `jax.random.PRNGKey(seed)`
 
 **Issue: Shape mismatch during initialization**
-- Verify `input_shape` matches your model's expected input (excluding batch dimension)
+- Verify `input_shape` matches your model's expected dummy input, including any leading batch dimension your model requires
 
 **Issue: Checkpoint loading fails**
 - Ensure the checkpoint file path is correct and the file exists
 - Verify the file is a valid xhaiku checkpoint (created with `Checkpoint.save()`)
 
+**Issue: `TypeError: 'function' object is not iterable`**
+- Pass iterables of batches, not loader functions: `[list(make_batches(...))]`
+- A generator object is exhausted after one epoch; wrap it in `list(...)`
+
 **Issue: Metrics not appearing in console output**
 - Ensure metrics are passed as a list: `metrics=[Accuracy(), ...]`
 - Verify your batch format matches expectations (dict with `x`/`y` keys or tuple `(x, y)`)
-- Check that dataloaders yield batches in the expected format
+- Check that dataloaders contain batches in the expected format
 
 **Issue: Training doesn't use GPU/TPU**
 - JAX handles device placement automatically
@@ -866,12 +931,12 @@ flake8 xhaiku/
 
 **Issue: Validation metrics are None**
 - Provide both train and validation loaders: `dataloaders=[train_loader, val_loader]`
-- Ensure validation loader is not empty and yields proper batches
+- Ensure the validation loader is not empty and contains proper batches
 
 **Issue: Memory usage is high during training**
 - Reduce batch size in your dataloaders
 - Reduce checkpoint saving frequency (`checkpoint_interval`)
-- Use gradient checkpointing or model parallelism for large models
+- Reduce model size; xhaiku does not implement model parallelism or gradient checkpointing
 
 ## License
 
@@ -886,7 +951,7 @@ If you use xhaiku in your research, please cite:
   title={xhaiku: Hassle-Free Machine Learning with Haiku},
   author={Sarkar, Kandarpa},
   year={2026},
-  url={https://github.com/yourusername/xhaiku}
+  url={https://github.com/kandarpa02/xhaiku}
 }
 ```
 
