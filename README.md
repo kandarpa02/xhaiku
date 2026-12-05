@@ -90,13 +90,14 @@ model = init_fn(SimpleNet)
 # Setup training
 optimizer = optax.adam(learning_rate=1e-3)
 
-# Define loss function
-def loss_fn(params, batch, apply_fn):
+# Define the complete loss; the loss owns the model invocation.
+def loss_fn(params, batch, *, is_training=True):
     x, y = batch
-    logits = apply_fn(x, params=params)
-    return jnp.mean(
+    logits = model.forward(x, params=params)
+    loss = jnp.mean(
         optax.softmax_cross_entropy_with_integer_labels(logits, y)
     )
+    return loss, {"predictions": logits}
 
 # Create a Grain-backed, re-iterable data loader
 train_loader = NumpyDataLoader(
@@ -116,7 +117,6 @@ initial_checkpoint = Checkpoint(
 config = TrainConfig(num_epochs=3, checkpoint_dir="./checkpoints")
 
 result = trainer(
-    model.forward,
     loss_fn,
     optimizer,
     [train_loader],
@@ -352,13 +352,14 @@ High-level training loop that handles the complexity of training, allowing users
 
 ```python
 trainer(
-    model_apply: Callable,
     loss_fn: Callable,
     optimizer,
     dataloaders: List[Iterable],
     checkpoint: Checkpoint,
     config: Optional[TrainConfig] = None,
     metrics: Optional[List[Metric]] = None,
+    static_argnames=("is_training",),
+    static_kwargs=None,
 ) -> Checkpoint
 ```
 
@@ -366,8 +367,9 @@ trainer(
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `model_apply` | `Callable` | JIT-compiled model forward function |
-| `loss_fn` | `Callable` | Loss function: `(params, batch, apply_fn) -> loss` |
+| `loss_fn` | `Callable` | Complete loss: `(params, batch, *, is_training=True) -> loss` or `(loss, predictions)` |
+| `static_argnames` | `Iterable[str]` | JIT-static loss arguments; defaults to `("is_training",)` |
+| `static_kwargs` | `Mapping` | Values for additional static loss arguments |
 | `optimizer` | Optax optimizer | Optimizer instance with `.init()` and `.update()` methods |
 | `dataloaders` | `List[Iterable]` | `[train_loader, val_loader, ...]` - re-iterable batch containers, not loader functions |
 | `checkpoint` | `Checkpoint` | Initial checkpoint with params and optimizer state |
@@ -404,7 +406,6 @@ initial_checkpoint = Checkpoint(
 
 # Train
 result_checkpoint = trainer(
-    model.forward,
     loss_fn,
     optimizer,
     [train_loader, val_loader],
@@ -685,13 +686,14 @@ model = init_fn(MLP)
 # Setup optimizer
 optimizer = optax.adam(learning_rate=1e-3)
 
-# Define loss function
-def loss_fn(params, batch, apply_fn):
+# Define the complete loss; the loss owns the model invocation.
+def loss_fn(params, batch, *, is_training=True):
     x, y = batch
-    logits = apply_fn(x, params=params)
-    return jnp.mean(
+    logits = model.forward(x, params=params)
+    loss = jnp.mean(
         optax.softmax_cross_entropy_with_integer_labels(logits, y)
     )
+    return loss, {"predictions": logits}
 
 # Create Grain-backed, re-iterable data loaders
 train_loader = NumpyDataLoader(
@@ -728,7 +730,6 @@ initial_checkpoint = Checkpoint(
 
 # Train
 result_checkpoint = trainer(
-    model.forward,
     loss_fn,
     optimizer,
     [train_loader, val_loader],
@@ -787,7 +788,6 @@ config = TrainConfig(
 )
 
 result_checkpoint = trainer(
-    model.forward,
     loss_fn,
     optimizer,
     [train_loader, val_loader],
@@ -848,7 +848,6 @@ custom_metrics = [
 ]
 
 result_checkpoint = trainer(
-    model.forward,
     loss_fn,
     optimizer,
     [train_loader, val_loader],

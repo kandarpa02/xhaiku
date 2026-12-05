@@ -87,6 +87,8 @@ Check:
 - Your batches are tuples/lists of at least two items or dicts with `"x"` and
   `"y"` keys.
 - Your loader contains at least one batch.
+- Your loss returns auxiliary predictions: `return loss, {"predictions": logits}`.
+  Scalar-only losses cannot supply metrics.
 
 If `log_interval` is larger than the number of training batches, per-step logs
 will not appear, but the epoch summary still prints metric values.
@@ -97,7 +99,6 @@ Provide a second loader:
 
 ```python
 trainer(
-    model.forward,
     loss_fn,
     optimizer,
     dataloaders=[train_loader, val_loader],
@@ -184,23 +185,58 @@ loader. The first epoch consumes it, so later epochs see no batches. Use
 `distributed_trainer` is a placeholder. It is exported for API completeness but
 has no implementation. Use `trainer` for single-process training.
 
-## Dropout or other stochastic layers fail
+## `TracerBoolConversionError` with `is_training`
 
-The trainer calls:
+A Python branch on a JAX-traced boolean fails. Include the flag in the trainer's
+static argument names (the default) and accept it as a keyword argument in your
+loss:
 
 ```python
-apply_fn_jitted(x, params=params)
+def loss_fn(params, batch, *, is_training=True):
+    if is_training:
+        return training_loss(params, batch)
+    return evaluation_loss(params, batch)
+
+
+trainer(
+    loss_fn,
+    optimizer,
+    [train_loader, val_loader],
+    checkpoint=initial_checkpoint,
+    static_argnames=("is_training",),
+)
 ```
 
-It does not supply an RNG key. `Bucket.forward` defaults `rng_key` to `None`,
-which works for deterministic modules but not for modules that require
-randomness.
+The trainer supplies `True` for its compiled training step and `False` for its
+compiled evaluation step. If you use additional static loss options, list them
+in `static_argnames` and provide their values through `static_kwargs`.
 
-Wrap the forward function so it supplies a key:
+## Metrics require auxiliary predictions
+
+When `metrics` is nonempty, the loss must return predictions alongside the
+loss:
 
 ```python
-def forward_with_rng(x, params):
-    return model.forward(x, params=params, rng_key=jax.random.PRNGKey(0))
+return loss, {"predictions": logits}
+# or
+return loss, logits
+```
+
+This avoids a second forward pass. A scalar loss is valid only when metrics are
+not requested.
+
+## Dropout or other stochastic layers fail
+
+`Bucket.forward` defaults `rng_key` to `None`, which works for deterministic
+modules but not for modules that require randomness. Your loss function owns
+the model invocation, so supply and manage keys there:
+
+```python
+def loss_fn(params, batch, *, is_training=True):
+    x, y = batch
+    key = jax.random.fold_in(jax.random.PRNGKey(0), x.shape[0])
+    logits = model.forward(x, params=params, rng_key=key)
+    return compute_loss(logits, y)
 ```
 
 For real stochastic training, manage and update the key between steps.

@@ -42,16 +42,20 @@ The leading `1` is a batch dimension.
 ## 3. Write the loss function
 
 ```python
-def loss_fn(params, batch, apply_fn):
+def loss_fn(params, batch, *, is_training=True):
     x, y = batch
-    logits = apply_fn(x, params=params)
-    return jnp.mean(
+    logits = model.forward(x, params=params)
+    loss = jnp.mean(
         optax.softmax_cross_entropy_with_integer_labels(logits, y)
     )
+    return loss, {"predictions": logits}
 ```
 
-The trainer calls `loss_fn(params, batch, apply_fn)` for both training and
-validation.
+The loss function owns the model invocation. When using a `main()` function,
+create it with a factory such as `make_loss_fn(model)` so the model is captured
+correctly. The trainer supplies `is_training=True` for its compiled training
+step and `False` for its compiled evaluation step. Returning auxiliary
+predictions lets metrics reuse the same forward pass.
 
 ## 4. Create dataloaders
 
@@ -132,7 +136,6 @@ Both interval values must be positive.
 
 ```python
 result = trainer(
-    model.forward,
     loss_fn,
     optimizer,
     [train_loader, val_loader],
@@ -168,7 +171,6 @@ Pass a single loader:
 
 ```python
 result = trainer(
-    model.forward,
     loss_fn,
     optimizer,
     [train_loader],

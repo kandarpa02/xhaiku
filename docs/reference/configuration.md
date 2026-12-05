@@ -91,13 +91,22 @@ interpreting the contents.
 ## Loss contract
 
 ```python
-def loss_fn(params, batch, apply_fn):
-    ...
-    return scalar_loss
+def loss_fn(params, batch, *, is_training=True):
+    x, y = batch
+    logits = model.forward(x, params=params)
+    loss = compute_loss(logits, y)
+    return loss, {"predictions": logits}
 ```
 
-The trainer calls `jax.value_and_grad` on a function that delegates to this
-loss. `apply_fn` is the JIT-compiled model apply function.
+The loss function owns the model invocation. The trainer JIT-compiles one
+training step including loss, gradients, and optimizer/parameter updates, plus
+a separate evaluation step. `is_training` is static by default: `True` for
+training and `False` for validation.
+
+A scalar loss is sufficient when no metrics are requested. For metrics, return
+`(loss, predictions)` or `(loss, {"predictions": predictions})` to reuse the
+same forward pass. Additional static options use `static_argnames` and
+`static_kwargs`.
 
 ## Optimizer contract
 

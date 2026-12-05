@@ -88,17 +88,21 @@ output = model.forward(x, params=model.params)
 The apply function passes `rng_key` through to `hk.transform(...).apply`. The
 default is `None`, which is appropriate for deterministic modules.
 
-Modules that use random operations, such as dropout, need an RNG key. The
-trainer calls `model_apply(x, params=params)` without a key, so a model with
-stochastic layers needs a wrapper that supplies one:
+Modules that use random operations, such as dropout, need an RNG key. Because
+your loss function owns the model invocation, supply and manage keys there:
 
 ```python
-def forward_with_rng(x, params):
-    return model.forward(x, params=params, rng_key=jax.random.PRNGKey(0))
+def loss_fn(params, batch, *, is_training=True):
+    x, y = batch
+    key = jax.random.fold_in(jax.random.PRNGKey(0), x.shape[0])
+    logits = model.forward(x, params=params, rng_key=key)
+    return compute_loss(logits, y)
 ```
 
 For serious stochastic training, manage the key explicitly and update it
-between steps rather than reusing a constant key.
+between steps rather than reusing a constant key. A Python branch such as
+`if is_training:` must be listed in the trainer's `static_argnames`, which is
+the default for `is_training`.
 
 ## Example
 

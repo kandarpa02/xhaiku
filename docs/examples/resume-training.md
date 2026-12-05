@@ -38,17 +38,22 @@ def make_arrays(num_samples, seed):
     return x, y
 
 
-def loss_fn(params, batch, apply_fn):
-    x, y = batch
-    logits = apply_fn(x, params=params)
-    return jnp.mean(
-        optax.softmax_cross_entropy_with_integer_labels(logits, y)
-    )
+def make_loss_fn(model):
+    def loss_fn(params, batch, *, is_training=True):
+        x, y = batch
+        logits = model.forward(x, params=params)
+        loss = jnp.mean(
+            optax.softmax_cross_entropy_with_integer_labels(logits, y)
+        )
+        return loss, {"predictions": logits}
+
+    return loss_fn
 
 
 def main():
     rng = jax.random.PRNGKey(42)
     model = transform(rng, input_shape=(1, 784))(MLP)
+    loss_fn = make_loss_fn(model)
     optimizer = optax.adam(1e-3)
 
     restored = Checkpoint.load("./checkpoints/epoch_0003.zip")
@@ -74,13 +79,13 @@ def main():
     ).to_jax()
 
     result = trainer(
-        model.forward,
         loss_fn,
         optimizer,
         [train_loader, val_loader],
         checkpoint=restored,
         config=config,
         metrics=[Accuracy(name="accuracy")],
+        static_argnames=("is_training",),
     )
 
     print(f"Finished at epoch {result.epoch}, step {result.step}")

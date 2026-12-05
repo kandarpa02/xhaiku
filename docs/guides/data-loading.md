@@ -120,7 +120,6 @@ is unchanged:
 
 ```python
 result = trainer(
-    model.forward,
     loss_fn,
     optimizer,
     [train_loader, val_loader],

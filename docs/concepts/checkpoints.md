@@ -131,7 +131,6 @@ restored = Checkpoint.load("./checkpoints/epoch_0003.zip")
 config = TrainConfig(num_epochs=10, checkpoint_dir="./checkpoints")
 
 result = trainer(
-    model.forward,
     loss_fn,
     optimizer,
     [train_loader, val_loader],

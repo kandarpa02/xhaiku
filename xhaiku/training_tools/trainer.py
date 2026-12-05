@@ -1,243 +1,300 @@
 """High-level training loop utilities for xhaiku models."""
 
-from typing import Callable, Iterable, Optional, Dict, Any, List
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
 from datetime import datetime
+import inspect
 import time
+from typing import Any
+
 import jax
-import jax.numpy as jnp
+
 from .checkpoint import Checkpoint
 from .metrics import Metric
 
 
 @dataclass
 class TrainConfig:
-    """Configuration for the training loop.
-    
-    Attributes:
-        num_epochs: Number of training epochs.
-        log_interval: Logging frequency (every N steps).
-        checkpoint_interval: Checkpoint saving frequency (every N epochs).
-        checkpoint_dir: Directory to save checkpoints.
-    """
+    """Configuration for a training run."""
+
     num_epochs: int = 10
     log_interval: int = 10
     checkpoint_interval: int = 1
-    checkpoint_dir: Optional[str] = None
+    checkpoint_dir: str | None = None
+
+
+def _split_loss_output(output: Any) -> tuple[Any, Any]:
+    """Separate a scalar loss from optional auxiliary predictions."""
+    if isinstance(output, Mapping):
+        if "loss" not in output:
+            raise ValueError("A loss dictionary must contain a 'loss' entry.")
+        return output["loss"], output.get("predictions")
+    if isinstance(output, (tuple, list)) and len(output) == 2:
+        loss, auxiliary = output
+        if isinstance(auxiliary, Mapping):
+            return loss, auxiliary.get("predictions")
+        return loss, auxiliary
+    return output, None
+
+
+def _batch_targets(batch: Any) -> Any:
+    if isinstance(batch, Mapping):
+        return batch.get("y")
+    if isinstance(batch, (tuple, list)) and len(batch) >= 2:
+        return batch[1]
+    return None
+
+
+def _update_metrics(
+    metrics: list[Metric],
+    predictions: Any,
+    batch: Any,
+) -> None:
+    if not metrics:
+        return
+    targets = _batch_targets(batch)
+    if predictions is None or targets is None:
+        raise ValueError(
+            "Metrics require loss_fn to return predictions as auxiliary output. "
+            "Return (loss, {'predictions': predictions}) or "
+            "(loss, predictions) from loss_fn."
+        )
+    for metric in metrics:
+        metric.update(predictions, targets)
+
+
+def _check_batch_count(loader: Iterable, name: str) -> None:
+    try:
+        if len(loader) == 0:
+            raise ValueError(f"The {name} loader must contain at least one batch.")
+    except TypeError:
+        # Generic iterables do not have to expose their length. The epoch
+        # summary below still reports an empty epoch instead of NaN.
+        pass
+
+
+def _mean(values: list[float]) -> float:
+    if not values:
+        raise ValueError("A dataloader yielded no batches for an epoch.")
+    return sum(values) / len(values)
 
 
 def trainer(
-    model_apply: Callable,
     loss_fn: Callable,
     optimizer,
-    dataloaders: List[Iterable],
+    dataloaders: list[Iterable],
     checkpoint: Checkpoint,
-    config: Optional[TrainConfig] = None,
-    metrics: Optional[List[Metric]] = None,
+    config: TrainConfig | None = None,
+    metrics: list[Metric] | None = None,
+    static_argnames: str | Iterable[str] | None = ("is_training",),
+    static_kwargs: Mapping[str, Any] | None = None,
 ) -> Checkpoint:
-    """High-level training loop for xhaiku models.
-    
-    This is the primary trainer function designed to handle the complexity of training loops,
-    allowing users to focus on model architecture and loss functions instead of boilerplate code.
-    
-    Args:
-        model_apply: Model forward function (will be JIT compiled internally).
-                     Should accept (x, params, rng_key=None) and return output.
-        loss_fn: Loss function with signature (params, batch, model_apply) -> loss.
-        optimizer: Optax optimizer instance with .init() and .update() methods.
-        dataloaders: List of data loaders [train_loader, val_loader, ...].
-                     Each loader should be a re-iterable source of batches.
-        checkpoint: Checkpoint object containing initial params and optimizer state.
-                    For fresh runs, create with initialized params and opt_state.
-                    For resuming, load from disk with Checkpoint.load().
-        config: Training configuration (TrainConfig instance).
-        metrics: Optional list of Metric objects to track during training.
-                 Each metric should have update() and result() methods.
-        
-    Returns:
-        Checkpoint object containing:
-            - params: Final model parameters
-            - optimizer_state: Final optimizer state
-            - step: Total training steps
-            - epoch: Total epochs trained
-            - metadata: Training metrics and timestamps
-            - extras: Additional configuration and metadata
-            
-    Example:
-        >>> from xhaiku.training_tools import Metric, Accuracy, Mean
-        >>> config = TrainConfig(num_epochs=10, checkpoint_dir="./checkpoints")
-        >>> initial_checkpoint = Checkpoint(params=model.params, optimizer_state=opt_state)
-        >>> metrics = [Mean(name="loss"), Accuracy(name="accuracy")]
-        >>> result_checkpoint = trainer(
-        ...     model.forward,
-        ...     loss_fn,
-        ...     optimizer,
-        ...     [train_loader, val_loader],
-        ...     checkpoint=initial_checkpoint,
-        ...     config=config,
-        ...     metrics=metrics
-        ... )
+    """Train a model with one compiled train step and one compiled eval step.
+
+    ``loss_fn`` owns the model invocation and must accept ``(params, batch)``.
+    It may additionally accept keyword-only static configuration. The default
+    ``static_argnames=('is_training',)`` supplies ``True`` for training and
+    ``False`` for evaluation, which allows Python branching on training mode.
+
+    A loss may return a scalar, ``(loss, predictions)``, or
+    ``(loss, {'predictions': predictions})``. Auxiliary predictions are used by
+    metrics without running a second forward pass.
     """
     if config is None:
         config = TrainConfig()
-    
     if not dataloaders:
         raise ValueError("At least one dataloader (train) must be provided.")
-    
     if checkpoint is None:
         raise ValueError("checkpoint must be provided for trainer initialization.")
-    
-    if metrics is None:
-        metrics = []
-    
+    if not callable(loss_fn):
+        raise TypeError("loss_fn must be callable.")
+    if not hasattr(optimizer, "init") or not hasattr(optimizer, "update"):
+        raise TypeError("optimizer must provide init(params) and update(...).")
+    if config.num_epochs < 0:
+        raise ValueError("num_epochs must be non-negative.")
+    if config.log_interval <= 0 or config.checkpoint_interval <= 0:
+        raise ValueError("log_interval and checkpoint_interval must be positive.")
+    if isinstance(static_argnames, str):
+        static_names = (static_argnames,)
+    else:
+        try:
+            static_names = tuple(static_argnames) if static_argnames is not None else ()
+        except TypeError as error:
+            raise TypeError("static_argnames must be a string or iterable of strings.") from error
+    if not all(isinstance(name, str) and name for name in static_names):
+        raise TypeError("static_argnames must contain nonempty strings.")
+    if len(set(static_names)) != len(static_names):
+        raise ValueError("static_argnames must not contain duplicates.")
+    if "params" in static_names or "batch" in static_names:
+        raise ValueError("params and batch must remain traced JAX arguments.")
+    static_values = dict(static_kwargs or {})
+    unknown_static = set(static_values) - set(static_names)
+    if unknown_static:
+        raise ValueError(
+            f"static_kwargs contains arguments absent from static_argnames: "
+            f"{sorted(unknown_static)!r}."
+        )
+    if "is_training" in static_values:
+        raise ValueError("is_training is managed by the trainer and cannot be overridden.")
+
+    try:
+        signature = inspect.signature(loss_fn)
+    except (TypeError, ValueError):
+        signature = None
+    if signature is not None:
+        parameters = signature.parameters
+        missing = set(static_names) - set(parameters)
+        has_var_keyword = any(
+            parameter.kind is inspect.Parameter.VAR_KEYWORD
+            for parameter in parameters.values()
+        )
+        if missing and not has_var_keyword:
+            raise ValueError(
+                f"loss_fn does not accept static arguments {sorted(missing)!r}."
+            )
+        for name in static_names:
+            parameter = parameters.get(name)
+            if parameter is not None and parameter.kind not in (
+                inspect.Parameter.KEYWORD_ONLY,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            ):
+                raise ValueError(f"Static loss argument {name!r} must be a named parameter.")
+
+    def compute_loss(params, batch, **kwargs):
+        return _split_loss_output(loss_fn(params, batch, **kwargs))
+
+    def train_step(params, opt_state, batch, **kwargs):
+        (loss, predictions), gradients = jax.value_and_grad(
+            compute_loss,
+            has_aux=True,
+        )(params, batch, **kwargs)
+        updates, opt_state = optimizer.update(gradients, opt_state, params)
+        params = jax.tree_util.tree_map(lambda p, u: p + u, params, updates)
+        return params, opt_state, loss, predictions
+
+    def eval_step(params, batch, **kwargs):
+        return compute_loss(params, batch, **kwargs)
+
+    train_step = jax.jit(train_step, static_argnames=static_names)
+    eval_step = jax.jit(eval_step, static_argnames=static_names)
+
+    params = checkpoint.params
+    opt_state = (
+        checkpoint.optimizer_state
+        if checkpoint.optimizer_state is not None
+        else optimizer.init(params)
+    )
+    global_step = checkpoint.step
+    metrics_history = (
+        checkpoint.extras.get("metrics_history", []) if checkpoint.extras else []
+    )
+    metrics = list(metrics or [])
     train_loader = dataloaders[0]
     val_loader = dataloaders[1] if len(dataloaders) > 1 else None
-    
-    # JIT compile the model application and loss computation
-    apply_fn_jitted = jax.jit(model_apply)
-    
-    def compute_loss(params, batch):
-        """Compute loss for a batch."""
-        return loss_fn(params, batch, apply_fn_jitted)
-    
-    # Extract state from checkpoint
-    params = checkpoint.params
-    opt_state = checkpoint.optimizer_state if checkpoint.optimizer_state is not None else optimizer.init(params)
-    start_epoch = checkpoint.epoch
-    global_step = checkpoint.step
-    
-    metrics_history = checkpoint.extras.get("metrics_history", []) if checkpoint.extras else []
-    
+    _check_batch_count(train_loader, "training")
+    if val_loader is not None:
+        _check_batch_count(val_loader, "validation")
+
     print("=" * 80)
     print(f"Training Started: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     print(f"Total Epochs: {config.num_epochs}")
-    print(f"Resuming from Epoch: {start_epoch}, Step: {global_step}")
+    print(f"Resuming from Epoch: {checkpoint.epoch}, Step: {global_step}")
     if metrics:
-        print(f"Tracking Metrics: {', '.join([m.name for m in metrics])}")
+        print(f"Tracking Metrics: {', '.join(metric.name for metric in metrics)}")
     print("=" * 80)
-    
-    for epoch in range(start_epoch, config.num_epochs):
+
+    for epoch in range(checkpoint.epoch, config.num_epochs):
         epoch_start = time.time()
-        train_losses = []
-        
-        # Reset metrics for this epoch
+        train_losses: list[float] = []
         for metric in metrics:
             metric.reset_state()
-        
-        # Training phase
+
+        train_static = {
+            **static_values,
+            **({"is_training": True} if "is_training" in static_names else {}),
+        }
         for step, batch in enumerate(train_loader):
-            # Compute loss and gradients
-            loss, grads = jax.value_and_grad(compute_loss)(params, batch)
-            train_losses.append(float(loss))
-            
-            # Update parameters
-            updates, opt_state = optimizer.update(grads, opt_state, params)
-            params = jax.tree_util.tree_map(
-                lambda p, u: p + u, params, updates
+            params, opt_state, loss, predictions = train_step(
+                params,
+                opt_state,
+                batch,
+                **train_static,
             )
-            
-            # Update metrics if batch has predictions and targets
-            # Assumes batch is a dict with 'x' and 'y' or tuple (x, y)
-            if isinstance(batch, dict) and 'x' in batch and 'y' in batch:
-                x, y = batch['x'], batch['y']
-            elif isinstance(batch, (tuple, list)) and len(batch) >= 2:
-                x, y = batch[0], batch[1]
-            else:
-                x, y = None, None
-            
-            if x is not None and y is not None:
-                # Get predictions
-                predictions = apply_fn_jitted(x, params=params)
-                for metric in metrics:
-                    metric.update(predictions, y)
-            
+            train_losses.append(float(loss))
+            _update_metrics(metrics, predictions, batch)
             global_step += 1
-            
-            # Log training progress
+
             if (step + 1) % config.log_interval == 0:
-                avg_loss = jnp.mean(jnp.array(train_losses[-config.log_interval:]))
+                average_loss = sum(
+                    train_losses[-config.log_interval :]
+                ) / len(train_losses[-config.log_interval :])
                 metric_str = ""
                 if metrics:
-                    metric_values = [f"{m.name}: {m.result():.6f}" for m in metrics]
-                    metric_str = " | " + " | ".join(metric_values)
+                    metric_str = " | " + " | ".join(
+                        f"{metric.name}: {metric.result():.6f}"
+                        for metric in metrics
+                    )
                 print(
                     f"[Epoch {epoch + 1}/{config.num_epochs}] "
-                    f"Step {step + 1} | "
-                    f"Train Loss: {avg_loss:.6f}{metric_str}"
+                    f"Step {step + 1} | Train Loss: {average_loss:.6f}{metric_str}"
                 )
-        
-        epoch_time = time.time() - epoch_start
-        avg_train_loss = jnp.mean(jnp.array(train_losses))
-        
-        # Collect training metrics
+
+        average_train_loss = _mean(train_losses)
         epoch_metrics = {
             "epoch": epoch + 1,
-            "train_loss": float(avg_train_loss),
+            "train_loss": average_train_loss,
             "val_loss": None,
-            "epoch_time": epoch_time,
+            "epoch_time": time.time() - epoch_start,
             "global_step": global_step,
-            "timestamp": datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         }
-        
-        # Add trained metrics to epoch metrics
         for metric in metrics:
             epoch_metrics[f"train_{metric.name}"] = metric.result()
-        
-        # Validation phase (if val_loader provided)
+
         val_loss = None
         if val_loader is not None:
-            val_losses = []
-            
-            # Reset metrics for validation
+            val_losses: list[float] = []
             for metric in metrics:
                 metric.reset_state()
-            
+            eval_static = {
+                **static_values,
+                **({"is_training": False} if "is_training" in static_names else {}),
+            }
             for batch in val_loader:
-                loss = compute_loss(params, batch)
+                loss, predictions = eval_step(params, batch, **eval_static)
                 val_losses.append(float(loss))
-                
-                # Update metrics if batch has predictions and targets
-                if isinstance(batch, dict) and 'x' in batch and 'y' in batch:
-                    x, y = batch['x'], batch['y']
-                elif isinstance(batch, (tuple, list)) and len(batch) >= 2:
-                    x, y = batch[0], batch[1]
-                else:
-                    x, y = None, None
-                
-                if x is not None and y is not None:
-                    predictions = apply_fn_jitted(x, params=params)
-                    for metric in metrics:
-                        metric.update(predictions, y)
-            
-            val_loss = jnp.mean(jnp.array(val_losses))
-            epoch_metrics["val_loss"] = float(val_loss)
-            
-            # Add validation metrics to epoch metrics
+                _update_metrics(metrics, predictions, batch)
+            val_loss = _mean(val_losses)
+            epoch_metrics["val_loss"] = val_loss
             for metric in metrics:
                 epoch_metrics[f"val_{metric.name}"] = metric.result()
-        
+
+        epoch_metrics["epoch_time"] = time.time() - epoch_start
         metrics_history.append(epoch_metrics)
-        
-        # Print epoch summary
         val_str = f" | Val Loss: {val_loss:.6f}" if val_loss is not None else ""
         metric_str = ""
         if metrics:
-            train_metric_values = [f"train_{m.name}: {epoch_metrics.get(f'train_{m.name}', 0):.6f}" for m in metrics]
+            metric_values = [
+                f"train_{metric.name}: {epoch_metrics.get(f'train_{metric.name}', 0):.6f}"
+                for metric in metrics
+            ]
             if val_loader is not None:
-                val_metric_values = [f"val_{m.name}: {epoch_metrics.get(f'val_{m.name}', 0):.6f}" for m in metrics]
-                metric_str = " | " + " | ".join(train_metric_values + val_metric_values)
-            else:
-                metric_str = " | " + " | ".join(train_metric_values)
-        
+                metric_values.extend(
+                    f"val_{metric.name}: {epoch_metrics.get(f'val_{metric.name}', 0):.6f}"
+                    for metric in metrics
+                )
+            metric_str = " | " + " | ".join(metric_values)
         print(
             f"\n[Epoch {epoch + 1}/{config.num_epochs}] "
-            f"Train Loss: {avg_train_loss:.6f}{val_str}{metric_str} | "
-            f"Time: {epoch_time:.2f}s | "
+            f"Train Loss: {average_train_loss:.6f}{val_str}{metric_str} | "
+            f"Time: {epoch_metrics['epoch_time']:.2f}s | "
             f"({datetime.now().strftime('%H:%M:%S')})"
         )
-        
-        # Checkpoint saving
-        if config.checkpoint_dir is not None and (epoch + 1) % config.checkpoint_interval == 0:
+
+        if (
+            config.checkpoint_dir is not None
+            and (epoch + 1) % config.checkpoint_interval == 0
+        ):
             result_checkpoint = Checkpoint(
                 params=params,
                 optimizer_state=opt_state,
@@ -253,27 +310,24 @@ def trainer(
                 },
                 metadata={
                     "timestamp": datetime.now().isoformat(),
-                    "train_loss": float(avg_train_loss),
-                    "val_loss": float(val_loss) if val_loss is not None else None,
+                    "train_loss": average_train_loss,
+                    "val_loss": val_loss,
                 },
             )
             path = result_checkpoint.save(config.checkpoint_dir)
             print(f"✓ Checkpoint saved: {path}")
-        
         print("-" * 80)
-    
+
     print("=" * 80)
     print(f"Training Completed: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     print(f"Total Steps: {global_step}")
     print("=" * 80)
-    
-    # Return final checkpoint
-    final_checkpoint = Checkpoint(
+    return Checkpoint(
         params=params,
         optimizer_state=opt_state,
+        scheduler_state=checkpoint.scheduler_state,
         step=global_step,
         epoch=config.num_epochs,
-        scheduler_state=checkpoint.scheduler_state,
         extras={
             "config": {
                 "num_epochs": config.num_epochs,
@@ -286,50 +340,17 @@ def trainer(
             "training_completed": True,
         },
     )
-    
-    return final_checkpoint
 
 
 def distributed_trainer(
-    model_apply: Callable,
     loss_fn: Callable,
     optimizer,
-    dataloaders: List[Iterable],
+    dataloaders: list[Iterable],
     checkpoint: Checkpoint,
-    config: Optional[TrainConfig] = None,
+    config: TrainConfig | None = None,
     strategy: str = "data_parallel",
 ) -> Checkpoint:
-    """Advanced trainer for distributed training strategies.
-    
-    This trainer handles complex distributed training scenarios including:
-    - Data parallelism across multiple devices
-    - Model parallelism
-    - Pipeline parallelism
-    - Mixed precision training
-    
-    Args:
-        model_apply: Model forward function (will be JIT compiled internally).
-        loss_fn: Loss function with signature (params, batch, model_apply) -> loss.
-        optimizer: Optax optimizer instance.
-        dataloaders: List of data loaders [train_loader, val_loader, ...].
-        checkpoint: Checkpoint object containing initial params and optimizer state.
-        config: Training configuration.
-        strategy: Distribution strategy ('data_parallel', 'model_parallel', etc.).
-        
-    Returns:
-        Checkpoint object containing final training state and metrics.
-        
-    Note:
-        This is a placeholder for advanced distributed training strategies.
-        Full implementation with pmap/shard support coming soon.
-    """
-    # TODO: Implement distributed training with:
-    # - jax.pmap for data parallelism
-    # - jax.experimental.mesh_utils for complex strategies
-    # - Gradient accumulation
-    # - Synchronization across devices
-    # - Loss scaling for mixed precision
-    
+    """Placeholder for distributed training strategies."""
     raise NotImplementedError(
         "distributed_trainer is not yet implemented. "
         "Use the standard 'trainer' function for now. "

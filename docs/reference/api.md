@@ -87,13 +87,14 @@ deterministic modules and provide a key for modules that use randomness.
 
 ```python
 trainer(
-    model_apply: Callable,
     loss_fn: Callable,
     optimizer,
     dataloaders: List[Iterable],
     checkpoint: Checkpoint,
     config: Optional[TrainConfig] = None,
     metrics: Optional[List[Metric]] = None,
+    static_argnames=("is_training",),
+    static_kwargs=None,
 ) -> Checkpoint
 ```
 
@@ -101,8 +102,9 @@ High-level training loop.
 
 | Parameter | Contract |
 | --- | --- |
-| `model_apply` | Callable `(x, params=...) -> output`. Wrapped in `jax.jit` by the trainer. |
-| `loss_fn` | Callable `(params, batch, apply_fn) -> scalar loss`. |
+| `loss_fn` | Callable `(params, batch, *, is_training=True)`. Owns the model invocation; returns a scalar loss or `(loss, auxiliary predictions)`. |
+| `static_argnames` | Argument names forwarded to `jax.jit` on train/eval steps. Defaults to `("is_training",)`. |
+| `static_kwargs` | Additional static loss argument values. |
 | `optimizer` | Object with `.init(params)` and `.update(grads, opt_state, params)`. |
 | `dataloaders` | `[train_loader, val_loader]`. First is required; second is optional. Each is an iterable of batches that the trainer iterates once per epoch. |
 | `checkpoint` | Initial `Checkpoint`; must not be `None`. |
@@ -118,8 +120,17 @@ configuration, metrics history, and completion metadata.
 - `ValueError` if `checkpoint` is `None`.
 - `ZeroDivisionError` if `log_interval` or `checkpoint_interval` is `0`.
 
-The trainer does not shuffle or batch data, apply a scheduler, perform early
-stopping, or pass an RNG key to `model_apply`.
+The trainer compiles one training step containing the forward pass, backward
+pass, optimizer update, and parameter update. Evaluation uses a separate JIT
+compiled step. The default static `is_training` argument is `True` for training
+and `False` for evaluation.
+
+For metrics, return `(loss, {"predictions": predictions})` or
+`(loss, predictions)` from the loss. Auxiliary predictions reuse the forward
+pass used for the loss; no separate `model_apply` function is needed.
+
+The trainer does not shuffle or batch data, apply a scheduler, or perform early
+stopping.
 
 !!! warning "Pass iterables, not loader functions"
 
@@ -331,7 +342,6 @@ elements, not over batch items.
 
 ```python
 distributed_trainer(
-    model_apply,
     loss_fn,
     optimizer,
     dataloaders,

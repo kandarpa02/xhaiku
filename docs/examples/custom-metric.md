@@ -72,19 +72,24 @@ def make_arrays(num_samples, seed):
     return x, y
 
 
-def loss_fn(params, batch, apply_fn):
-    x, y = batch
-    probabilities = apply_fn(x, params=params)
-    y = y.reshape(-1, 1)
-    return -jnp.mean(
-        y * jnp.log(probabilities + 1e-7)
-        + (1.0 - y) * jnp.log(1.0 - probabilities + 1e-7)
-    )
+def make_loss_fn(model):
+    def loss_fn(params, batch, *, is_training=True):
+        x, y = batch
+        probabilities = model.forward(x, params=params)
+        y = y.reshape(-1, 1)
+        loss = -jnp.mean(
+            y * jnp.log(probabilities + 1e-7)
+            + (1.0 - y) * jnp.log(1.0 - probabilities + 1e-7)
+        )
+        return loss, {"predictions": probabilities}
+
+    return loss_fn
 
 
 def main():
     rng = jax.random.PRNGKey(0)
     model = transform(rng, input_shape=(1, 32))(BinaryMLP)
+    loss_fn = make_loss_fn(model)
 
     optimizer = optax.adam(1e-3)
     initial_checkpoint = Checkpoint(
@@ -110,7 +115,6 @@ def main():
     ).to_jax()
 
     result = trainer(
-        model.forward,
         loss_fn,
         optimizer,
         [train_loader, val_loader],

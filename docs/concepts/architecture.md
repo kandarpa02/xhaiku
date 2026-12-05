@@ -26,7 +26,7 @@ Bucket(params, forward)
         ├── forward(x, params=params, rng_key=None)
         │
         ▼
-trainer(model.forward, loss_fn, optimizer, dataloaders, checkpoint, config, metrics)
+trainer(loss_fn, optimizer, dataloaders, checkpoint, config, metrics)
         │
         ├── training batches  ──► gradients ──► optimizer update
         ├── validation batches

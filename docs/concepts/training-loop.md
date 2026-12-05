@@ -5,28 +5,30 @@ description: The exact behavior of the xhaiku trainer.
 
 # Training loop
 
-`trainer` is the high-level training loop. It accepts a model apply function, a
-loss function, an optimizer, one or two dataloaders, an initial checkpoint, and
-optional metrics.
+`trainer` is the high-level training loop. It accepts a single loss function
+that owns the model invocation, an optimizer, one or two dataloaders, an
+initial checkpoint, and optional metrics.
 
 ## Signature
 
 ```python
 trainer(
-    model_apply: Callable,
     loss_fn: Callable,
     optimizer,
     dataloaders: List[Iterable],
     checkpoint: Checkpoint,
     config: Optional[TrainConfig] = None,
     metrics: Optional[List[Metric]] = None,
+    static_argnames=("is_training",),
+    static_kwargs=None,
 ) -> Checkpoint
 ```
 
 | Parameter | Contract |
 | --- | --- |
-| `model_apply` | Callable `(x, params=...) -> output`. The trainer wraps it with `jax.jit`. |
-| `loss_fn` | Callable `(params, batch, apply_fn) -> scalar loss`. |
+| `loss_fn` | Callable `(params, batch, *, is_training=True) -> loss` or `(loss, auxiliary)`. It owns the model invocation. |
+| `static_argnames` | Names forwarded to `jax.jit` on the train and evaluation steps. Defaults to `("is_training",)`. |
+| `static_kwargs` | Additional static loss arguments and their values. |
 | `optimizer` | Object with `.init(params)` and `.update(grads, opt_state, params)`. |
 | `dataloaders` | `[train_loader, val_loader]`. The first is required; the second is optional. Each loader is an **iterable** of batches, not a function. The trainer iterates it once per epoch. |
 | `checkpoint` | Initial `Checkpoint`. Must contain `params`; `optimizer_state` is initialized from the optimizer if missing. |
@@ -54,7 +56,8 @@ if config is None:
 train_loader = dataloaders[0]
 val_loader = dataloaders[1] if len(dataloaders) > 1 else None
 
-apply_fn_jitted = jax.jit(model_apply)
+train_step = jax.jit(train_step, static_argnames=static_argnames)
+eval_step = jax.jit(eval_step, static_argnames=static_argnames)
 
 params = checkpoint.params
 opt_state = checkpoint.optimizer_state or optimizer.init(params)
@@ -65,9 +68,9 @@ for epoch in range(checkpoint.epoch, config.num_epochs):
     reset every metric
 
     for step, batch in enumerate(train_loader):
-        loss, grads = jax.value_and_grad(compute_loss)(params, batch)
-        updates, opt_state = optimizer.update(grads, opt_state, params)
-        params = tree_map(lambda p, u: p + u, params, updates)
+        params, opt_state, loss, predictions = train_step(
+            params, opt_state, batch, is_training=True
+        )
         update metrics from predictions and targets
         global_step += 1
         log every config.log_interval steps
@@ -77,7 +80,9 @@ for epoch in range(checkpoint.epoch, config.num_epochs):
     if val_loader is not None:
         reset every metric
         for batch in val_loader:
-            compute loss
+            loss, predictions = eval_step(
+                params, batch, is_training=False
+            )
             update metrics
         compute average validation loss
         record validation metrics
@@ -107,8 +112,54 @@ batch. Two formats are recognized:
     ```
 
 A tuple or list must have at least two elements. The first is treated as `x`
-and the second as `y`. If the batch has another shape, the loss still runs, but
-metrics are not updated.
+and the second as `y`. To use metrics, return predictions as auxiliary loss
+output:
+
+```python
+def loss_fn(params, batch, *, is_training=True):
+    x, y = batch
+    logits = model.forward(x, params=params)
+    loss = compute_loss(logits, y)
+    return loss, {"predictions": logits}
+```
+
+The same forward pass supplies both gradients and metric predictions; the
+trainer does not invoke the model a second time for metrics. A scalar-only loss
+is supported when no metrics are requested.
+
+## Static loss arguments and JIT
+
+The training step includes the forward pass, backward pass, optimizer update,
+and parameter update in one JIT compilation. Evaluation uses a separate JIT
+compiled step without gradients or optimizer updates.
+
+By default, the trainer marks `is_training` static and supplies `True` during
+training and `False` during evaluation. Your loss can branch on it safely:
+
+```python
+def loss_fn(params, batch, *, is_training=True):
+    if is_training:
+        return training_loss(params, batch)
+    return evaluation_loss(params, batch)
+```
+
+Additional static values are passed using `static_argnames` and `static_kwargs`:
+
+```python
+trainer(
+    loss_fn,
+    optimizer,
+    [train_loader, val_loader],
+    checkpoint=initial_checkpoint,
+    static_argnames=("is_training", "use_remat"),
+    static_kwargs={"use_remat": True},
+)
+```
+
+Static arguments should have a small number of possible values; JAX compiles a
+separate specialization for each distinct static value. Use
+`static_argnames=None` when your loss accepts only `(params, batch)` and you
+want no static arguments.
 
 ## Optimizer contract
 
@@ -162,7 +213,7 @@ The trainer prints:
 - It does not perform early stopping or best-model selection.
 - It does not preserve arbitrary `checkpoint.extras` or
   `checkpoint.metadata` in the returned checkpoint.
-- It does not pass an RNG key to `model_apply`.
+- It does not manage model RNG keys; your loss function owns the model call.
 
 ## Data pipeline integration
 

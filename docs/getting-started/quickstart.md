@@ -56,12 +56,14 @@ def make_arrays(num_samples, seed):
     return x, y
 
 
-def loss_fn(params, batch, apply_fn):
+def loss_fn(params, batch, *, is_training=True):
     x, y = batch
-    logits = apply_fn(x, params=params)
-    return jnp.mean(
+    # Static training mode is specialized by the compiled train/eval steps.
+    logits = model.forward(x, params=params)
+    loss = jnp.mean(
         optax.softmax_cross_entropy_with_integer_labels(logits, y)
     )
+    return loss, {"predictions": logits}
 
 
 # 1. Initialize the model. input_shape is the shape of the dummy input.
@@ -98,13 +100,13 @@ val_loader = NumpyDataLoader(
 ).to_jax()
 
 result = trainer(
-    model.forward,
     loss_fn,
     optimizer,
     [train_loader, val_loader],
     checkpoint=initial_checkpoint,
     config=config,
     metrics=[Accuracy(name="accuracy")],
+    static_argnames=("is_training",),
 )
 
 # 5. Inspect the history stored in the returned checkpoint.

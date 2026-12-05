@@ -72,7 +72,6 @@ class F1Score(Metric):
 from xhaiku.training_tools import Accuracy, trainer
 
 result = trainer(
-    model.forward,
     loss_fn,
     optimizer,
     [train_loader, val_loader],
@@ -109,11 +108,19 @@ f1 = F1Score()(predictions, targets)
 
 ## Caveats
 
-Metrics are updated with the raw predictions returned by `model_apply`, not
-with probabilities or labels unless your model returns them. For example,
-`Accuracy` applies `argmax` to logits automatically, while a custom metric may
-need to do so explicitly.
+Metrics are updated with auxiliary predictions returned by `loss_fn`, not with
+probabilities or labels unless your loss returns them. For example, `Accuracy`
+applies `argmax` to logits automatically, while a custom metric may need to do
+so explicitly. Return predictions from the same forward pass:
 
-If your batch format is not a tuple/list or a dict with `"x"` and `"y"`, the
-trainer will not update metrics even if the loss runs. See
-[Training loop](../concepts/training-loop.md) for the recognized formats.
+```python
+def loss_fn(params, batch, *, is_training=True):
+    x, y = batch
+    logits = model.forward(x, params=params)
+    loss = compute_loss(logits, y)
+    return loss, {"predictions": logits}
+```
+
+The trainer also accepts `(loss, predictions)`. A scalar-only loss works when
+no metrics are requested; requesting metrics without auxiliary predictions
+raises a `ValueError` explaining the required output.
