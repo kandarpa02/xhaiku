@@ -126,11 +126,10 @@ config = TrainConfig(
 | Field | Meaning |
 | --- | --- |
 | `num_epochs` | Total target epoch count. |
-| `log_interval` | Print a step log every N training batches. |
-| `checkpoint_interval` | Save every N epochs. Only used when `checkpoint_dir` is set. |
+| `log_interval` | Print a step log every N training batches when positive. `None` disables step logs. |
+| `checkpoint_interval` | Save every N epochs. Only used when `checkpoint_dir` is set. Must be positive. |
 | `checkpoint_dir` | Directory for `epoch_XXXX.zip` files. |
-
-Both interval values must be positive.
+| `show_progress` | Display a tqdm progress bar per epoch. |
 
 ## 7. Train
 
@@ -172,15 +171,19 @@ result = trainer(
     config=config,
     metrics=[Accuracy(name="accuracy")],
     val_fn=val_fn,
-    train_static_argnames=None,
-    val_static_argnames=None,
+    train_static_kwargs=None,
+    val_static_kwargs=None,
 )
 ```
 
-When `val_fn` is omitted, `train_fn` is reused for validation. Use
-`train_static_argnames`/`train_static_kwargs` for training and
-`val_static_argnames`/`val_static_kwargs` for validation. Omitted validation
-settings inherit the training settings.
+When `val_fn` is omitted, `train_fn` and its static configuration are reused
+for validation. Attach static names with `{train_fn: [...]}` and
+`{val_fn: [...]}`; a separate plain `val_fn` has no static arguments by
+default. Additional values use `train_static_kwargs` and `val_static_kwargs`.
+
+To print step logs, set a positive `log_interval`. The default is
+`log_interval=None`, which prints only epoch summaries. Set `show_progress=False`
+to disable the per-epoch tqdm bar in scripts or CI.
 
 ## 8. Inspect the history
 

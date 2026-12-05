@@ -8,6 +8,7 @@ import time
 from typing import Any
 
 import jax
+from tqdm.auto import tqdm
 
 from .checkpoint import Checkpoint
 from .metrics import Metric
@@ -18,9 +19,10 @@ class TrainConfig:
     """Configuration for a training run."""
 
     num_epochs: int = 10
-    log_interval: int = 10
+    log_interval: int | None = None
     checkpoint_interval: int = 1
     checkpoint_dir: str | None = None
+    show_progress: bool = True
 
 
 def _split_loss_output(output: Any) -> tuple[Any, Any]:
@@ -80,14 +82,24 @@ def _mean(values: list[float]) -> float:
 
 
 def _normalize_static_config(
-    function: Callable,
-    argnames: str | Iterable[str] | None,
+    function_spec: Callable | Mapping[Callable, str | Iterable[str]],
     kwargs: Mapping[str, Any] | None,
     *,
     function_name: str,
     mode: str,
-) -> tuple[tuple[str, ...], dict[str, Any]]:
-    """Validate a function's static JIT configuration."""
+) -> tuple[Callable, tuple[str, ...], dict[str, Any]]:
+    """Resolve a callable and its function-local static JIT configuration."""
+    if isinstance(function_spec, Mapping):
+        if len(function_spec) != 1:
+            raise ValueError(
+                f"{function_name} mapping must contain exactly one callable."
+            )
+        function, argnames = next(iter(function_spec.items()))
+    else:
+        function, argnames = function_spec, ()
+    if not callable(function):
+        raise TypeError(f"{function_name} must be callable.")
+
     if isinstance(argnames, str):
         names = (argnames,)
     else:
@@ -95,17 +107,13 @@ def _normalize_static_config(
             names = tuple(argnames) if argnames is not None else ()
         except TypeError as error:
             raise TypeError(
-                f"{function_name}_static_argnames must be a string or iterable "
+                f"{function_name} static names must be a string or iterable "
                 "of strings."
             ) from error
     if not all(isinstance(name, str) and name for name in names):
-        raise TypeError(
-            f"{function_name}_static_argnames must contain nonempty strings."
-        )
+        raise TypeError(f"{function_name} static names must be nonempty strings.")
     if len(set(names)) != len(names):
-        raise ValueError(
-            f"{function_name}_static_argnames must not contain duplicates."
-        )
+        raise ValueError(f"{function_name} static names must not contain duplicates.")
     if "params" in names or "batch" in names:
         raise ValueError("params and batch must remain traced JAX arguments.")
 
@@ -113,8 +121,8 @@ def _normalize_static_config(
     unknown = set(values) - set(names)
     if unknown:
         raise ValueError(
-            f"{function_name}_static_kwargs contains arguments absent from "
-            f"{function_name}_static_argnames: {sorted(unknown)!r}."
+            f"{function_name}_static_kwargs contains arguments absent from its "
+            f"static configuration: {sorted(unknown)!r}."
         )
     if "is_training" in values:
         raise ValueError(
@@ -134,7 +142,7 @@ def _normalize_static_config(
         )
         if missing and not has_var_keyword:
             raise ValueError(
-                f"{function_name}_fn does not accept static arguments "
+                f"{function_name} does not accept static arguments "
                 f"{sorted(missing)!r}."
             )
         for name in names:
@@ -146,20 +154,18 @@ def _normalize_static_config(
                 raise ValueError(
                     f"Static {mode} argument {name!r} must be a named parameter."
                 )
-    return names, values
+    return function, names, values
 
 
 def trainer(
-    train_fn: Callable,
+    train_fn: Callable | Mapping[Callable, str | Iterable[str]],
     optimizer,
     dataloaders: list[Iterable],
     checkpoint: Checkpoint,
     config: TrainConfig | None = None,
     metrics: list[Metric] | None = None,
-    val_fn: Callable | None = None,
-    train_static_argnames: str | Iterable[str] | None = ("is_training",),
+    val_fn: Callable | Mapping[Callable, str | Iterable[str]] | None = None,
     train_static_kwargs: Mapping[str, Any] | None = None,
-    val_static_argnames: str | Iterable[str] | None = None,
     val_static_kwargs: Mapping[str, Any] | None = None,
 ) -> Checkpoint:
     """Train with separate compiled training and validation functions.
@@ -170,11 +176,12 @@ def trainer(
     return a scalar loss, ``(loss, predictions)``, or
     ``(loss, {'predictions': predictions})``.
 
-    Static argument configuration is independent for the two compiled steps.
-    When ``val_fn`` is omitted and no validation configuration is supplied,
-    train static configuration is inherited. If ``is_training`` is listed in
-    either static argument container, the trainer supplies ``True`` for
-    training and ``False`` for validation automatically.
+    Each function may be passed directly for no static arguments, or as a
+    single-entry mapping ``{function: static_names}``. When ``val_fn`` is
+    omitted, the training callable and static configuration are inherited. A
+    separate validation function has no static arguments by default. If
+    ``is_training`` is configured, the trainer supplies ``True`` for training
+    and ``False`` for validation automatically.
     """
     if config is None:
         config = TrainConfig()
@@ -182,37 +189,34 @@ def trainer(
         raise ValueError("At least one dataloader (train) must be provided.")
     if checkpoint is None:
         raise ValueError("checkpoint must be provided for trainer initialization.")
-    if not callable(train_fn):
-        raise TypeError("train_fn must be callable.")
-    if val_fn is not None and not callable(val_fn):
-        raise TypeError("val_fn must be callable when provided.")
     if not hasattr(optimizer, "init") or not hasattr(optimizer, "update"):
         raise TypeError("optimizer must provide init(params) and update(...).")
     if config.num_epochs < 0:
         raise ValueError("num_epochs must be non-negative.")
-    if config.log_interval <= 0 or config.checkpoint_interval <= 0:
-        raise ValueError("log_interval and checkpoint_interval must be positive.")
+    if config.log_interval is not None and config.log_interval <= 0:
+        raise ValueError("log_interval must be None or a positive integer.")
+    if config.checkpoint_interval <= 0:
+        raise ValueError("checkpoint_interval must be a positive integer.")
+    if not isinstance(config.show_progress, bool):
+        raise TypeError("show_progress must be a boolean.")
 
-    # If no validation configuration is supplied, inherit the training static
-    # configuration whether validation uses train_fn or a separate val_fn.
-    if val_static_argnames is None:
-        val_static_argnames = train_static_argnames
-    if val_static_kwargs is None:
+    # Reusing train_fn also inherits its static configuration. A distinct
+    # validation function defaults to no static names, avoiding train-only
+    # options leaking into evaluation.
+    validation_spec = train_fn if val_fn is None else val_fn
+    if val_fn is None and val_static_kwargs is None:
         val_static_kwargs = train_static_kwargs
-    validation_fn = train_fn if val_fn is None else val_fn
 
-    train_names, train_values = _normalize_static_config(
+    train_fn, train_names, train_values = _normalize_static_config(
         train_fn,
-        train_static_argnames,
         train_static_kwargs,
-        function_name="train",
+        function_name="train_fn",
         mode="training",
     )
-    val_names, val_values = _normalize_static_config(
-        validation_fn,
-        val_static_argnames,
+    validation_fn, val_names, val_values = _normalize_static_config(
+        validation_spec,
         val_static_kwargs,
-        function_name="val",
+        function_name="val_fn",
         mode="validation",
     )
 
@@ -272,31 +276,64 @@ def trainer(
             **train_values,
             **({"is_training": True} if "is_training" in train_names else {}),
         }
-        for step, batch in enumerate(train_loader):
-            params, opt_state, loss, predictions = train_step(
-                params,
-                opt_state,
-                batch,
-                **train_static,
+        progress = None
+        if config.show_progress:
+            try:
+                total = len(train_loader)
+            except TypeError:
+                total = None
+            progress = tqdm(
+                total=total,
+                desc=f"Epoch {epoch + 1}/{config.num_epochs}",
+                unit="batch",
+                leave=False,
             )
-            train_losses.append(float(loss))
-            _update_metrics(metrics, predictions, batch)
-            global_step += 1
-
-            if (step + 1) % config.log_interval == 0:
-                average_loss = sum(
-                    train_losses[-config.log_interval :]
-                ) / len(train_losses[-config.log_interval :])
-                metric_str = ""
-                if metrics:
-                    metric_str = " | " + " | ".join(
-                        f"{metric.name}: {metric.result():.6f}"
-                        for metric in metrics
-                    )
-                print(
-                    f"[Epoch {epoch + 1}/{config.num_epochs}] "
-                    f"Step {step + 1} | Train Loss: {average_loss:.6f}{metric_str}"
+        try:
+            for step, batch in enumerate(train_loader):
+                params, opt_state, loss, predictions = train_step(
+                    params,
+                    opt_state,
+                    batch,
+                    **train_static,
                 )
+                train_losses.append(float(loss))
+                _update_metrics(metrics, predictions, batch)
+                global_step += 1
+
+                if config.log_interval is not None and (
+                    step + 1
+                ) % config.log_interval == 0:
+                    recent_losses = train_losses[-config.log_interval :]
+                    average_loss = sum(recent_losses) / len(recent_losses)
+                    metric_str = ""
+                    if metrics:
+                        metric_str = " | " + " | ".join(
+                            f"{metric.name}: {metric.result():.6f}"
+                            for metric in metrics
+                        )
+                    message = (
+                        f"[Epoch {epoch + 1}/{config.num_epochs}] "
+                        f"Step {step + 1} | Train Loss: "
+                        f"{average_loss:.6f}{metric_str}"
+                    )
+                    if progress is not None:
+                        progress.write(message)
+                    else:
+                        print(message)
+                if progress is not None:
+                    postfix = {"loss": f"{train_losses[-1]:.4f}"}
+                    if metrics:
+                        postfix.update(
+                            {
+                                metric.name: f"{metric.result():.4f}"
+                                for metric in metrics
+                            }
+                        )
+                    progress.set_postfix(postfix, refresh=False)
+                    progress.update()
+        finally:
+            if progress is not None:
+                progress.close()
 
         average_train_loss = _mean(train_losses)
         epoch_metrics = {

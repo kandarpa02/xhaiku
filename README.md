@@ -58,6 +58,7 @@ pip install -e .
 - **dm-haiku** 0.0.16 - Functional API for neural networks
 - **NumPy** 2.3.5 - Numerical computing
 - **Grain** 0.2.19 - Deterministic, high-performance data pipelines
+- **tqdm** 4.70.1 - Optional per-epoch training progress bars
 
 These will be automatically installed with xhaiku.
 
@@ -359,9 +360,9 @@ trainer(
     config: Optional[TrainConfig] = None,
     metrics: Optional[List[Metric]] = None,
     val_fn: Optional[Callable] = None,
-    train_static_argnames=("is_training",),
+    {train_fn: "is_training"},
     train_static_kwargs=None,
-    val_static_argnames=None,
+    val_static_kwargs=None,
     val_static_kwargs=None,
 ) -> Checkpoint
 ```
@@ -370,12 +371,10 @@ trainer(
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `train_fn` | `Callable` | Training function: `(params, batch, *, is_training=True) -> loss` or `(loss, predictions)` |
-| `val_fn` | `Callable or None` | Optional validation function; defaults to reusing `train_fn` |
-| `train_static_argnames` | `Iterable[str]` | JIT-static training arguments; defaults to `("is_training",)` |
+| `train_fn` | `Callable or dict` | Training function or `{function: static_names}`; plain callables have no static arguments |
+| `val_fn` | `Callable, dict, or None` | Optional validation function/mapping; defaults to reusing `train_fn` and its configuration |
 | `train_static_kwargs` | `Mapping` | Values for additional static training arguments |
-| `val_static_argnames` | `Iterable[str] or None` | Validation static arguments; defaults to training settings |
-| `val_static_kwargs` | `Mapping or None` | Validation static values; defaults to training settings |
+| `val_static_kwargs` | `Mapping or None` | Values for additional static validation arguments |
 | `optimizer` | Optax optimizer | Optimizer instance with `.init()` and `.update()` methods |
 | `dataloaders` | `List[Iterable]` | `[train_loader, val_loader, ...]` - re-iterable batch containers, not loader functions |
 | `checkpoint` | `Checkpoint` | Initial checkpoint with params and optimizer state |
@@ -400,8 +399,8 @@ result = trainer(
     [train_loader, val_loader],
     checkpoint=initial_checkpoint,
     val_fn=val_fn,
-    train_static_argnames=None,
-    val_static_argnames=None,
+    train_static_kwargs=None,
+    val_static_kwargs=None,
 )
 ```
 

@@ -7,4 +7,5 @@ dependencies = [
     "dm-haiku==0.0.16",
     "numpy==2.3.5",
     "grain==0.2.19",
+    "tqdm==4.70.1",
 ]

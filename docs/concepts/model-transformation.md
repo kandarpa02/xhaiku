@@ -101,8 +101,8 @@ def train_fn(params, batch, *, is_training=True):
 
 For serious stochastic training, manage the key explicitly and update it
 between steps rather than reusing a constant key. A Python branch such as
-`if is_training:` must be listed in the trainer's `train_static_argnames`, which is
-the default for `is_training`.
+`if is_training:` must be configured through `{train_fn: "is_training"}` when
+using the trainer. Plain callables have no static arguments by default.
 
 ## Example
 

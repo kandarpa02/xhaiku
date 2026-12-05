@@ -100,13 +100,12 @@ val_loader = NumpyDataLoader(
 ).to_jax()
 
 result = trainer(
-    train_fn,
+    {train_fn: "is_training"},
     optimizer,
     [train_loader, val_loader],
     checkpoint=initial_checkpoint,
     config=config,
     metrics=[Accuracy(name="accuracy")],
-    train_static_argnames=("is_training",),
 )
 
 # 5. Inspect the history stored in the returned checkpoint.

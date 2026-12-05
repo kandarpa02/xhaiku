@@ -25,9 +25,10 @@ config = TrainConfig(
 | Field | Default | Behavior |
 | --- | --- | --- |
 | `num_epochs` | `10` | The loop runs from `checkpoint.epoch` to `num_epochs - 1`. This is a total target, not an increment. |
-| `log_interval` | `10` | A per-step log is printed when `(step + 1) % log_interval == 0`. Must be positive. |
-| `checkpoint_interval` | `1` | A checkpoint is saved when `checkpoint_dir` is set and `(epoch + 1) % checkpoint_interval == 0`. Must be positive. |
+| `log_interval` | `None` | Print a step log every N batches when set to a positive integer. `None` disables step logs. |
+| `checkpoint_interval` | `1` | Save every N epochs when `checkpoint_dir` is set. Must be positive. |
 | `checkpoint_dir` | `None` | Directory passed to `Checkpoint.save`. `None` disables disk writes. |
+| `show_progress` | `True` | Display a tqdm progress bar per training epoch. Set `False` to disable rendering. |
 
 ## Model configuration
 
@@ -102,13 +103,14 @@ The training and optional validation functions own their model invocations.
 The trainer JIT-compiles one training step including loss, gradients, and
 optimizer/parameter updates, plus a separate evaluation step.
 
-`val_fn=None` reuses `train_fn` for validation. When it is listed in the
-relevant static argument container, `is_training` is `True` for training and
-`False` for validation. Static configuration is independent:
+Static names are attached to each function using `{function: static_names}`. A
+plain callable has no static arguments. When `is_training` is configured, it is
+`True` for training and `False` for validation. Additional values use
+`train_static_kwargs` and `val_static_kwargs`.
 
-- `train_static_argnames` / `train_static_kwargs` configure training.
-- `val_static_argnames` / `val_static_kwargs` configure validation.
-- Omitted validation settings inherit the corresponding training settings.
+`val_fn=None` reuses `train_fn` and its static configuration. A separate plain
+`val_fn` has no static arguments by default, so training-only settings do not
+leak into evaluation. Use `{val_fn: [...]}` to configure validation explicitly.
 
 A scalar loss is sufficient when no metrics are requested. For metrics, return
 `(loss, predictions)` or `(loss, {"predictions": predictions})` to reuse the

@@ -18,6 +18,7 @@ currently published on PyPI, so install it from a source checkout.
 | dm-haiku | 0.0.16 (pinned by xhaiku) |
 | NumPy | 2.3.5 (pinned by xhaiku) |
 | Grain | 0.2.19 (pinned by xhaiku) |
+| tqdm | 4.70.1 (pinned by xhaiku) |
 
 The pinned JAX and NumPy releases require Python 3.11 or newer. JAX selects
 available CPUs, GPUs, or TPUs according to the JAX build you install.
@@ -85,8 +86,9 @@ print(transform, Bucket, Checkpoint, trainer, TrainConfig, Accuracy)
 
 ## Dependency notes
 
-- xhaiku pins `jax==0.10.2`, `dm-haiku==0.0.16`, `numpy==2.3.5`, and
-  `grain==0.2.19` in `pyproject.toml`. Grain powers `NumpyDataLoader`.
+- xhaiku pins `jax==0.10.2`, `dm-haiku==0.0.16`, `numpy==2.3.5`,
+  `grain==0.2.19`, and `tqdm==4.70.1` in `pyproject.toml`. Grain powers
+  `NumpyDataLoader`; tqdm renders optional training progress bars.
 - If you need a specific JAX accelerator build, install the matching JAX
   distribution for your platform before installing xhaiku, or adjust the
   dependency resolution for your environment.

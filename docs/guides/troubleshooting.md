@@ -90,8 +90,8 @@ Check:
 - Your loss returns auxiliary predictions: `return loss, {"predictions": logits}`.
   Scalar-only losses cannot supply metrics.
 
-If `log_interval` is larger than the number of training batches, per-step logs
-will not appear, but the epoch summary still prints metric values.
+When `log_interval=None` (the default), per-step logs are disabled. Set a
+positive integer to enable them. Epoch summaries always print metric values.
 
 ## Validation metrics are `None` or missing
 
@@ -129,16 +129,15 @@ result = trainer(
     [train_loader, val_loader],
     checkpoint=initial_checkpoint,
     val_fn=val_fn,
-    train_static_argnames=None,
-    val_static_argnames=None,
+    train_static_kwargs=None,
+    val_static_kwargs=None,
 )
 ```
 
-For static JIT options, training and validation have separate settings:
-`train_static_argnames`/`train_static_kwargs` and
-`val_static_argnames`/`val_static_kwargs`. Omitted validation settings inherit
-the training settings. Set validation settings explicitly to prevent
-training-only static options from being inherited.
+For static JIT options, attach names directly to each function with
+`{train_fn: [...]}` and `{val_fn: [...]}`. A separate plain `val_fn` has no
+static arguments by default, so training-only options are not inherited.
+Additional values use `train_static_kwargs` and `val_static_kwargs`.
 
 ## `TypeError: 'function' object is not iterable`
 
@@ -206,10 +205,11 @@ This usually means a generator object was passed instead of a re-iterable
 loader. The first epoch consumes it, so later epochs see no batches. Use
 `NumpyDataLoader` or another re-iterable container.
 
-## `ZeroDivisionError` or a modulo error
+## `ValueError` for logging configuration
 
-`log_interval` and `checkpoint_interval` must be positive integers. A value of
-`0` causes a modulo-by-zero error in the loop.
+`log_interval` must be `None` or a positive integer, and
+`checkpoint_interval` must be a positive integer. Use `log_interval=None` to
+disable per-step logs while retaining epoch summaries.
 
 ## `distributed_trainer` raises `NotImplementedError`
 
@@ -218,9 +218,8 @@ has no implementation. Use `trainer` for single-process training.
 
 ## `TracerBoolConversionError` with `is_training`
 
-A Python branch on a JAX-traced boolean fails. Include the flag in the trainer's
-static argument names (the default) and accept it as a keyword argument in your
-loss:
+A Python branch on a JAX-traced boolean fails. Configure the flag through the
+function mapping and accept it as a keyword argument in your training function:
 
 ```python
 def train_fn(params, batch, *, is_training=True):
@@ -230,17 +229,16 @@ def train_fn(params, batch, *, is_training=True):
 
 
 trainer(
-    train_fn,
+    {train_fn: "is_training"},
     optimizer,
     [train_loader, val_loader],
     checkpoint=initial_checkpoint,
-    train_static_argnames=("is_training",),
 )
 ```
 
 The trainer supplies `True` for its compiled training step and `False` for its
-compiled evaluation step. If you use additional static loss options, list them
-in `train_static_argnames` and provide their values through `train_static_kwargs`.
+compiled evaluation step when `is_training` is configured through the mapping.
+Additional static values are provided through `train_static_kwargs`.
 
 ## Metrics require auxiliary predictions
 

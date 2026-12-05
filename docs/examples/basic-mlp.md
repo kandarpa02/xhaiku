@@ -79,13 +79,12 @@ def main():
     ).to_jax()
 
     result = trainer(
-        train_fn,
+        {train_fn: "is_training"},
         optimizer,
         [train_loader, val_loader],
         checkpoint=initial_checkpoint,
         config=config,
         metrics=[Accuracy(name="accuracy")],
-        train_static_argnames=("is_training",),
     )
 
     for row in result.extras["metrics_history"]:

@@ -79,13 +79,12 @@ def main():
     ).to_jax()
 
     result = trainer(
-        train_fn,
+        {train_fn: "is_training"},
         optimizer,
         [train_loader, val_loader],
         checkpoint=restored,
         config=config,
         metrics=[Accuracy(name="accuracy")],
-        train_static_argnames=("is_training",),
     )
 
     print(f"Finished at epoch {result.epoch}, step {result.step}")

@@ -87,16 +87,14 @@ deterministic modules and provide a key for modules that use randomness.
 
 ```python
 trainer(
-    train_fn: Callable,
+    train_fn: Callable | dict[Callable, str | Iterable[str]],
     optimizer,
     dataloaders: List[Iterable],
     checkpoint: Checkpoint,
     config: Optional[TrainConfig] = None,
     metrics: Optional[List[Metric]] = None,
-    val_fn: Optional[Callable] = None,
-    train_static_argnames=("is_training",),
+    val_fn: Optional[Callable | dict[Callable, str | Iterable[str]]] = None,
     train_static_kwargs=None,
-    val_static_argnames=None,
     val_static_kwargs=None,
 ) -> Checkpoint
 ```
@@ -105,12 +103,10 @@ High-level training loop.
 
 | Parameter | Contract |
 | --- | --- |
-| `train_fn` | Callable `(params, batch, *, is_training=True)`. Owns the model invocation; returns a scalar loss or `(loss, auxiliary predictions)`. |
-| `val_fn` | Optional callable `(params, batch)` for validation. Defaults to reusing `train_fn`. |
-| `train_static_argnames` | Argument names forwarded to `jax.jit` on the training step. Defaults to `("is_training",)`. |
+| `train_fn` | Callable `(params, batch)` or `{callable: static_names}`. Plain callables have no static arguments. |
+| `val_fn` | Optional validation callable or mapping. A separate function has no static arguments by default; omission reuses `train_fn` and its configuration. |
 | `train_static_kwargs` | Additional static training argument values. |
-| `val_static_argnames` | Argument names for the validation JIT step. Defaults to `train_static_argnames`. |
-| `val_static_kwargs` | Static validation argument values. Defaults to `train_static_kwargs`. |
+| `val_static_kwargs` | Additional static validation argument values. |
 | `optimizer` | Object with `.init(params)` and `.update(grads, opt_state, params)`. |
 | `dataloaders` | `[train_loader, val_loader]`. First is required; second is optional. Each is an iterable of batches that the trainer iterates once per epoch. |
 | `checkpoint` | Initial `Checkpoint`; must not be `None`. |
@@ -124,12 +120,14 @@ configuration, metrics history, and completion metadata.
 
 - `ValueError` if `dataloaders` is empty.
 - `ValueError` if `checkpoint` is `None`.
-- `ZeroDivisionError` if `log_interval` or `checkpoint_interval` is `0`.
+- `ValueError` if `log_interval` is not `None` or a positive integer.
+- `ValueError` if `checkpoint_interval` is not a positive integer.
 
 The trainer compiles one training step containing the forward pass, backward
 pass, optimizer update, and parameter update. Evaluation uses a separate JIT
-compiled step. The default static `is_training` argument is `True` for training
-and `False` for evaluation.
+compiled step. When `{train_fn: "is_training"}` is used, the trainer supplies
+`True` for training and `False` for evaluation. Plain callables have no static
+arguments. A separate plain `val_fn` also has no static arguments by default.
 
 For metrics, return `(loss, {"predictions": predictions})` or
 `(loss, predictions)` from the loss. Auxiliary predictions reuse the forward
@@ -217,16 +215,18 @@ host-side. See [Data loading](../guides/data-loading.md).
 @dataclass
 class TrainConfig:
     num_epochs: int = 10
-    log_interval: int = 10
+    log_interval: Optional[int] = None
     checkpoint_interval: int = 1
     checkpoint_dir: Optional[str] = None
+    show_progress: bool = True
 ```
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
 | `num_epochs` | `int` | `10` | Total target epoch count. |
-| `log_interval` | `int` | `10` | Print a step log every N training batches. Must be positive. |
+| `log_interval` | `int or None` | `None` | Print a step log every N batches when set to a positive integer. `None` disables step logs. |
 | `checkpoint_interval` | `int` | `1` | Save every N epochs when `checkpoint_dir` is set. Must be positive. |
+| `show_progress` | `bool` | `True` | Display a tqdm progress bar per training epoch. |
 | `checkpoint_dir` | `str or None` | `None` | Directory for checkpoint archives. `None` disables saving. |
 
 ## `Checkpoint`

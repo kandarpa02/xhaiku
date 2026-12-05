@@ -13,28 +13,24 @@ An optional validation function separates train-only behavior from evaluation.
 
 ```python
 trainer(
-    train_fn: Callable,
+    train_fn: Callable | dict[Callable, str | Iterable[str]],
     optimizer,
     dataloaders: List[Iterable],
     checkpoint: Checkpoint,
     config: Optional[TrainConfig] = None,
     metrics: Optional[List[Metric]] = None,
-    val_fn: Optional[Callable] = None,
-    train_static_argnames=("is_training",),
+    val_fn: Optional[Callable | dict[Callable, str | Iterable[str]]] = None,
     train_static_kwargs=None,
-    val_static_argnames=None,
     val_static_kwargs=None,
 ) -> Checkpoint
 ```
 
 | Parameter | Contract |
 | --- | --- |
-| `train_fn` | Callable `(params, batch, *, is_training=True) -> loss` or `(loss, auxiliary)`. It owns the model invocation. |
-| `val_fn` | Optional validation callable `(params, batch)`. When omitted, `train_fn` is reused for validation. |
-| `train_static_argnames` | Names forwarded to `jax.jit` on the training step. Defaults to `("is_training",)`. |
-| `train_static_kwargs` | Additional static training arguments and their values. |
-| `val_static_argnames` | Static names for the validation step. Defaults to `train_static_argnames`. |
-| `val_static_kwargs` | Static values for validation. Defaults to `train_static_kwargs`. |
+| `train_fn` | Callable `(params, batch)` or `{callable: static_names}`. Plain callables have no static arguments by default. |
+| `val_fn` | Optional validation callable or mapping. A separate function has no static arguments by default; omission reuses `train_fn` and its configuration. |
+| `train_static_kwargs` | Additional static training argument values. |
+| `val_static_kwargs` | Additional static validation argument values. |
 | `optimizer` | Object with `.init(params)` and `.update(grads, opt_state, params)`. |
 | `dataloaders` | `[train_loader, val_loader]`. The first is required; the second is optional. Each loader is an **iterable** of batches, not a function. The trainer iterates it once per epoch. |
 | `checkpoint` | Initial `Checkpoint`. Must contain `params`; `optimizer_state` is initialized from the optimizer if missing. |
@@ -62,8 +58,8 @@ if config is None:
 train_loader = dataloaders[0]
 val_loader = dataloaders[1] if len(dataloaders) > 1 else None
 
-train_step = jax.jit(train_step, static_argnames=train_static_argnames)
-eval_step = jax.jit(eval_step, static_argnames=val_static_argnames)
+train_step = jax.jit(train_step, static_argnames=train_names)
+eval_step = jax.jit(eval_step, static_argnames=val_names)
 
 params = checkpoint.params
 opt_state = checkpoint.optimizer_state or optimizer.init(params)
@@ -139,8 +135,20 @@ The training step includes the forward pass, backward pass, optimizer update,
 and parameter update in one JIT compilation. Evaluation uses a separate JIT
 compiled step without gradients or optimizer updates.
 
-By default, the trainer marks `is_training` static and supplies `True` during
-training and `False` during evaluation. Your loss can branch on it safely:
+Static names are attached directly to a function with a one-entry mapping. A
+plain callable has no static arguments. To specialize `is_training`, pass:
+
+```python
+trainer(
+    {train_fn: "is_training"},
+    optimizer,
+    [train_loader, val_loader],
+    checkpoint=initial_checkpoint,
+)
+```
+
+The trainer supplies `True` during training and `False` during validation when
+that name is configured. Your function can branch on it safely:
 
 ```python
 def train_fn(params, batch, *, is_training=True):
@@ -149,23 +157,21 @@ def train_fn(params, batch, *, is_training=True):
     return evaluation_loss(params, batch)
 ```
 
-Additional static values are passed using `train_static_argnames` and `train_static_kwargs`:
+Additional static values are supplied through the corresponding kwargs mapping:
 
 ```python
 trainer(
-    train_fn,
+    {train_fn: ["is_training", "use_remat"]},
     optimizer,
     [train_loader, val_loader],
     checkpoint=initial_checkpoint,
-    train_static_argnames=("is_training", "use_remat"),
     train_static_kwargs={"use_remat": True},
 )
 ```
 
 Static arguments should have a small number of possible values; JAX compiles a
-separate specialization for each distinct static value. Use
-`train_static_argnames=None` when your training function accepts only
-`(params, batch)` and you want no static arguments.
+separate specialization for each distinct static value. Pass the function
+directly, without a mapping, when you want no static arguments.
 
 ### Separate training and validation functions
 
@@ -193,8 +199,8 @@ result = trainer(
     [train_loader, val_loader],
     checkpoint=initial_checkpoint,
     val_fn=val_fn,
-    train_static_argnames=None,
-    val_static_argnames=None,
+    train_static_kwargs=None,
+    val_static_kwargs=None,
 )
 ```
 
@@ -202,23 +208,21 @@ Static options can differ completely between the two functions:
 
 ```python
 result = trainer(
-    train_fn,
+    {train_fn: ["is_training", "use_remat"]},
     optimizer,
     [train_loader, val_loader],
     checkpoint=initial_checkpoint,
-    val_fn=val_fn,
-    train_static_argnames=("is_training", "use_remat"),
+    val_fn={val_fn: ["deterministic"]},
     train_static_kwargs={"use_remat": True},
-    val_static_argnames=("deterministic",),
     val_static_kwargs={"deterministic": True},
 )
 ```
 
-When `val_fn` is omitted, `train_fn` is used for both phases. Omitted
-validation static settings inherit the training settings, and the trainer still
-supplies `is_training=False` during validation when that argument is static.
-Explicitly set `val_static_argnames` or `val_static_kwargs` to override the
-inherited configuration.
+When `val_fn` is omitted, `train_fn` and its static configuration are reused
+for both phases. The trainer supplies `is_training=False` during validation
+when that argument is configured. A separate plain `val_fn` has no static
+arguments by default. Use `{val_fn: [...]}` to configure validation explicitly,
+and `val_static_kwargs` for additional values.
 
 ## Optimizer contract
 
@@ -252,15 +256,27 @@ The trainer prints:
 
 - A banner with the start time, target epoch count, starting epoch and step,
   and tracked metric names.
-- A per-step line every `config.log_interval` steps, showing the average loss
-  over that interval and current metric values.
-- An epoch summary with training loss, optional validation loss, metric values,
-  elapsed time, and a timestamp.
+- A per-step line every `config.log_interval` steps **when it is set to a
+  positive integer**, showing the average loss over that interval and metrics.
+- A per-epoch summary with training loss, optional validation loss, metric
+  values, elapsed time, and a timestamp.
 - A checkpoint path after each save.
 - A completion banner with the total step count.
 
-`log_interval` and `checkpoint_interval` must be positive integers. A value of
-`0` causes a modulo-by-zero error.
+By default, `log_interval=None`, so no per-step lines are printed. Epoch
+summaries still appear. Set a positive integer to enable step logs:
+
+```python
+config = TrainConfig(num_epochs=5, log_interval=10)
+```
+
+Set `show_progress=True` (the default) to display a tqdm progress bar per
+training epoch. The bar shows completed batches, loss, and metrics when
+available. Unknown-length loaders show a batch counter instead of a percentage.
+Use `show_progress=False` to disable rendering in scripts, tests, or CI.
+
+`log_interval` must be `None` or a positive integer, and
+`checkpoint_interval` must be a positive integer.
 
 ## What the trainer does not do
 

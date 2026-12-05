@@ -8,6 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 import optax
 import pytest
+import sys
 
 from xhaiku import transform
 from xhaiku.training_tools import Accuracy, Checkpoint, TrainConfig, trainer
@@ -119,7 +120,7 @@ def test_static_training_mode_and_auxiliary_metrics():
         return loss, logits
 
     result = trainer(
-        train_fn,
+        {train_fn: "is_training"},
         optimizer,
         [train, train],
         checkpoint,
@@ -160,12 +161,11 @@ def test_haiku_training_branch_train_static_argnames_regression():
         return jnp.mean(optax.softmax_cross_entropy_with_integer_labels(logits, y))
 
     result = trainer(
-        train_fn,
+        {train_fn: "is_training"},
         optimizer,
         [[(x, y)], [(x, y)]],
         Checkpoint(params=params, optimizer_state=optimizer.init(params)),
         config=TrainConfig(num_epochs=1),
-        train_static_argnames=("is_training",),
     )
     assert result.epoch == 1
 
@@ -186,12 +186,11 @@ def test_custom_train_static_kwargs():
         return loss
 
     trainer(
-        train_fn,
+        {train_fn: ["is_training", "loss_scale", "use_bias"]},
         optimizer,
         [train, train],
         checkpoint,
         config=TrainConfig(num_epochs=1),
-        train_static_argnames=("is_training", "loss_scale", "use_bias"),
         train_static_kwargs={"loss_scale": 0.5, "use_bias": True},
     )
     assert calls == [(True, 0.5, True), (False, 0.5, True)]
@@ -220,8 +219,8 @@ def test_separate_val_fn_avoids_training_default_mode():
         checkpoint,
         config=TrainConfig(num_epochs=1),
         val_fn=val_fn,
-        train_static_argnames=None,
-        val_static_argnames=None,
+        train_static_kwargs=None,
+        val_static_kwargs=None,
     )
     assert calls == [("train", True), ("val", False)]
 
@@ -243,15 +242,13 @@ def test_separate_train_and_val_static_configuration():
         return jnp.mean(optax.softmax_cross_entropy_with_integer_labels(logits, y))
 
     trainer(
-        train_fn,
+        {train_fn: ["use_remat"]},
         optimizer,
         [train, train],
         checkpoint,
         config=TrainConfig(num_epochs=1),
-        val_fn=val_fn,
-        train_static_argnames=("use_remat",),
+        val_fn={val_fn: ["deterministic"]},
         train_static_kwargs={"use_remat": True},
-        val_static_argnames=("deterministic",),
         val_static_kwargs={"deterministic": True},
     )
     assert calls == [("train", True), ("val", True)]
@@ -274,14 +271,13 @@ def test_val_static_config_is_independent_of_train_fn_signature():
         return jnp.mean(optax.softmax_cross_entropy_with_integer_labels(logits, y))
 
     trainer(
-        train_fn,
+        {train_fn: "is_training"},
         optimizer,
         [train, train],
         checkpoint,
         config=TrainConfig(num_epochs=1),
         val_fn=val_fn,
-        train_static_argnames=("is_training",),
-        val_static_argnames=(),
+        val_static_kwargs={},
     )
     assert calls == [("train", True), ("val", False)]
 
@@ -299,14 +295,13 @@ def test_explicit_val_static_mode_overrides_shared_function():
         )
 
     trainer(
-        train_fn,
+        {train_fn: ["is_training", "scale"]},
         optimizer,
         [train, train],
         checkpoint,
         config=TrainConfig(num_epochs=1),
-        train_static_argnames=("is_training", "scale"),
+        val_fn={train_fn: ["is_training"]},
         train_static_kwargs={"scale": 2.0},
-        val_static_argnames=("is_training",),
         val_static_kwargs={},
     )
     assert calls == [(True, 2.0), (False, 1.0)]
@@ -314,14 +309,180 @@ def test_explicit_val_static_mode_overrides_shared_function():
 
 def test_val_fn_static_arguments_are_validated():
     model, optimizer, checkpoint, train = make_setup()
+
+    def val_fn(params, batch):
+        return jnp.array(0.0)
+
     with pytest.raises(ValueError, match="val_fn does not accept static arguments"):
         trainer(
             make_train(model),
             optimizer,
             [train, train],
             checkpoint,
-            val_fn=lambda params, batch: jnp.array(0.0),
+            val_fn={val_fn: ["is_training"]},
         )
+
+
+def test_plain_val_fn_does_not_inherit_training_static_names():
+    model, optimizer, checkpoint, train = make_setup()
+
+    def train_fn(params, batch, *, is_training=True):
+        x, y = batch
+        logits = model.forward(x, params=params)
+        return jnp.mean(optax.softmax_cross_entropy_with_integer_labels(logits, y))
+
+    def val_fn(params, batch):
+        # Explicitly force evaluation without accepting is_training itself.
+        return train_fn(params, batch, is_training=False)
+
+    result = trainer(
+        {train_fn: "is_training"},
+        optimizer,
+        [train, train],
+        checkpoint,
+        config=TrainConfig(num_epochs=1, show_progress=False),
+        val_fn=val_fn,
+    )
+    assert result.epoch == 1
+
+
+def test_static_mapping_validation_errors():
+    model, optimizer, checkpoint, train = make_setup()
+    fn = make_train(model)
+    with pytest.raises(ValueError, match="exactly one callable"):
+        trainer({fn: [], make_train(model): []}, optimizer, [train], checkpoint)
+    with pytest.raises(TypeError, match="must be callable"):
+        trainer({1: []}, optimizer, [train], checkpoint)
+    with pytest.raises(TypeError, match="nonempty strings"):
+        trainer({fn: [""]}, optimizer, [train], checkpoint)
+    with pytest.raises(ValueError, match="duplicates"):
+        trainer({fn: ["is_training", "is_training"]}, optimizer, [train], checkpoint)
+    with pytest.raises(ValueError, match="absent from its static configuration"):
+        trainer(
+            {fn: ["is_training"]},
+            optimizer,
+            [train],
+            checkpoint,
+            train_static_kwargs={"unknown": 1},
+        )
+
+
+def test_log_interval_defaults_and_validation(capsys):
+    model, optimizer, checkpoint, train = make_setup()
+    assert TrainConfig().log_interval is None
+    result = trainer(
+        make_train(model),
+        optimizer,
+        [train],
+        checkpoint,
+        config=TrainConfig(num_epochs=1, show_progress=False),
+    )
+    assert result.epoch == 1
+    output = capsys.readouterr().out
+    assert "Step 1 | Train Loss" not in output
+    assert "[Epoch 1/1] Train Loss" in output
+    with pytest.raises(ValueError, match="None or a positive integer"):
+        trainer(
+            make_train(model),
+            optimizer,
+            [train],
+            checkpoint,
+            config=TrainConfig(log_interval=0, show_progress=False),
+        )
+
+
+def test_log_interval_prints_only_when_enabled(capsys):
+    model, optimizer, checkpoint, train = make_setup()
+    trainer(
+        make_train(model),
+        optimizer,
+        [train],
+        checkpoint,
+        config=TrainConfig(num_epochs=1, log_interval=1, show_progress=False),
+    )
+    assert "Step 1 | Train Loss" in capsys.readouterr().out
+
+
+class FakeProgress:
+    instances = []
+
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+        self.updates = 0
+        self.closed = False
+        self.postfix = None
+        self.messages = []
+        self.__class__.instances.append(self)
+
+    def set_postfix(self, postfix, refresh=False):
+        self.postfix = postfix
+
+    def update(self):
+        self.updates += 1
+
+    def write(self, message):
+        self.messages.append(message)
+
+    def close(self):
+        self.closed = True
+
+
+def test_progress_bar_updates_and_closes(monkeypatch):
+    FakeProgress.instances = []
+    monkeypatch.setattr(sys.modules["xhaiku.training_tools.trainer"], "tqdm", FakeProgress)
+    model, optimizer, checkpoint, train = make_setup()
+    trainer(
+        make_train(model),
+        optimizer,
+        [train, train],
+        checkpoint,
+        config=TrainConfig(num_epochs=1, log_interval=1),
+    )
+    assert len(FakeProgress.instances) == 1
+    progress = FakeProgress.instances[0]
+    assert progress.kwargs["total"] == 1
+    assert progress.kwargs["desc"] == "Epoch 1/1"
+    assert progress.updates == 1
+    assert "loss" in progress.postfix
+    assert progress.closed
+    assert any("Step 1 | Train Loss" in message for message in progress.messages)
+
+
+def test_progress_bar_supports_unknown_length_and_closes_on_error(monkeypatch):
+    FakeProgress.instances = []
+    monkeypatch.setattr(sys.modules["xhaiku.training_tools.trainer"], "tqdm", FakeProgress)
+    model, optimizer, checkpoint, train = make_setup()
+
+    def loader():
+        yield from train
+
+    with pytest.raises(ValueError, match="Metrics require train_fn"):
+        trainer(
+            make_train(model, auxiliary=False),
+            optimizer,
+            [loader()],
+            checkpoint,
+            config=TrainConfig(num_epochs=1),
+            metrics=[Accuracy()],
+        )
+    assert len(FakeProgress.instances) == 1
+    assert FakeProgress.instances[0].kwargs["total"] is None
+    assert FakeProgress.instances[0].closed
+
+
+def test_progress_disabled_does_not_create_bar(monkeypatch):
+    def should_not_create(**kwargs):
+        raise AssertionError("Progress should be disabled")
+
+    monkeypatch.setattr(sys.modules["xhaiku.training_tools.trainer"], "tqdm", should_not_create)
+    model, optimizer, checkpoint, train = make_setup()
+    trainer(
+        make_train(model),
+        optimizer,
+        [train],
+        checkpoint,
+        config=TrainConfig(num_epochs=1, show_progress=False),
+    )
 
 
 def test_train_static_argnames_can_be_disabled():
@@ -338,7 +499,7 @@ def test_train_static_argnames_can_be_disabled():
         [train],
         checkpoint,
         config=TrainConfig(num_epochs=1),
-        train_static_argnames=None,
+        train_static_kwargs=None,
     )
     assert result.epoch == 1
 
@@ -361,7 +522,7 @@ def test_metrics_use_auxiliary_predictions_without_model_apply():
         checkpoint,
         config=TrainConfig(num_epochs=1),
         metrics=[Accuracy()],
-        train_static_argnames=None,
+        train_static_kwargs=None,
     )
     assert len(calls) == 2
 
@@ -445,7 +606,7 @@ def test_scalar_and_named_loss_output():
         checkpoint,
         config=TrainConfig(num_epochs=1),
         metrics=[Accuracy()],
-        train_static_argnames=(),
+        train_static_kwargs={},
     )
     assert result.extras["metrics_history"][0]["val_accuracy"] >= 0
 
@@ -462,13 +623,14 @@ def test_trainer_validation_errors():
     with pytest.raises(ValueError, match="must contain at least one batch"):
         trainer(loss, optimizer, [[]], checkpoint)
     with pytest.raises(ValueError, match="does not accept static arguments"):
+        fn = lambda params, batch: jnp.array(0.0)
         trainer(
-            lambda params, batch: jnp.array(0.0),
+            {fn: ["is_training"]},
             optimizer,
             [train],
             checkpoint,
         )
-    with pytest.raises(ValueError, match="absent from train_static_argnames"):
+    with pytest.raises(ValueError, match="absent from its static configuration"):
         trainer(
             loss,
             optimizer,
@@ -478,7 +640,7 @@ def test_trainer_validation_errors():
         )
     with pytest.raises(ValueError, match="cannot be overridden"):
         trainer(
-            loss,
+            {loss: ["is_training"]},
             optimizer,
             [train],
             checkpoint,
@@ -486,9 +648,8 @@ def test_trainer_validation_errors():
         )
     with pytest.raises(ValueError, match="remain traced"):
         trainer(
-            loss,
+            {loss: ["params"]},
             optimizer,
             [train],
             checkpoint,
-            train_static_argnames=("params",),
         )
