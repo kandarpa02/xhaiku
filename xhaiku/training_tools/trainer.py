@@ -1,6 +1,6 @@
 """High-level training loop utilities for xhaiku models."""
 
-from typing import Callable, Optional, Dict, Any, List
+from typing import Callable, Iterable, Optional, Dict, Any, List
 from dataclasses import dataclass, field
 from datetime import datetime
 import time
@@ -30,7 +30,7 @@ def trainer(
     model_apply: Callable,
     loss_fn: Callable,
     optimizer,
-    dataloaders: List[Callable],
+    dataloaders: List[Iterable],
     checkpoint: Checkpoint,
     config: Optional[TrainConfig] = None,
     metrics: Optional[List[Metric]] = None,
@@ -46,7 +46,7 @@ def trainer(
         loss_fn: Loss function with signature (params, batch, model_apply) -> loss.
         optimizer: Optax optimizer instance with .init() and .update() methods.
         dataloaders: List of data loaders [train_loader, val_loader, ...].
-                     Each loader should be a callable that yields batches.
+                     Each loader should be a re-iterable source of batches.
         checkpoint: Checkpoint object containing initial params and optimizer state.
                     For fresh runs, create with initialized params and opt_state.
                     For resuming, load from disk with Checkpoint.load().
@@ -294,7 +294,7 @@ def distributed_trainer(
     model_apply: Callable,
     loss_fn: Callable,
     optimizer,
-    dataloaders: List[Callable],
+    dataloaders: List[Iterable],
     checkpoint: Checkpoint,
     config: Optional[TrainConfig] = None,
     strategy: str = "data_parallel",

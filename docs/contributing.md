@@ -25,6 +25,7 @@ dependencies:
     .venv\Scripts\Activate.ps1
     python -m pip install -e .
     python -m pip install -r requirements-docs.txt
+    python -m pip install -r requirements-dev.txt
     ```
 
 === "macOS / Linux"
@@ -33,11 +34,17 @@ dependencies:
     source .venv/bin/activate
     python -m pip install -e .
     python -m pip install -r requirements-docs.txt
+    python -m pip install -r requirements-dev.txt
     ```
 
-The repository does not currently include a test suite or lint configuration.
-If you add behavior, add focused tests alongside it and describe how to run
-them in your pull request.
+Run the test suite before opening a pull request:
+
+```bash
+python -m pytest tests -q
+```
+
+The repository does not currently include a lint configuration. If you add
+behavior, add focused tests alongside it.
 
 ## Documentation workflow
 

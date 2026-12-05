@@ -6,4 +6,5 @@ dependencies = [
     "jax==0.10.2",
     "dm-haiku==0.0.16",
     "numpy==2.3.5",
+    "grain==0.2.19",
 ]

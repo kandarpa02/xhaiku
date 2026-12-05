@@ -67,9 +67,11 @@ parameters.
 import jax
 import jax.numpy as jnp
 import haiku as hk
+import numpy as np
 import optax
 
 from xhaiku import transform
+from xhaiku.data import NumpyDataLoader
 from xhaiku.training_tools import Accuracy, Checkpoint, TrainConfig, trainer
 
 
@@ -82,14 +84,11 @@ class MLP(hk.Module):
         return hk.Linear(10)(x)
 
 
-def make_batches(steps, seed):
-    for step in range(steps):
-        key = jax.random.fold_in(jax.random.PRNGKey(seed), step)
-        x = jax.random.normal(key, (32, 784))
-        y = jax.random.randint(
-            jax.random.fold_in(key, 1), (32,), 0, 10
-        )
-        yield x, y
+def make_arrays(num_samples, seed):
+    rng = np.random.default_rng(seed)
+    x = rng.normal(size=(num_samples, 784)).astype(np.float32)
+    y = rng.integers(0, 10, size=num_samples, dtype=np.int32)
+    return x, y
 
 
 def loss_fn(params, batch, apply_fn):
@@ -113,11 +112,23 @@ config = TrainConfig(
     checkpoint_dir="./checkpoints",
 )
 
+train_loader = NumpyDataLoader(
+    make_arrays(1600, seed=1),
+    batch_size=32,
+    shuffle=True,
+    seed=42,
+    drop_remainder=True,
+).to_jax()
+val_loader = NumpyDataLoader(
+    make_arrays(320, seed=2),
+    batch_size=32,
+).to_jax()
+
 result = trainer(
     model.forward,
     loss_fn,
     optimizer,
-    [list(make_batches(50, 1)), list(make_batches(10, 2))],
+    [train_loader, val_loader],
     checkpoint=restored,
     config=config,
     metrics=[Accuracy(name="accuracy")],
@@ -136,8 +147,9 @@ print(f"Finished at epoch {result.epoch}, step {result.step}")
   performs no training and returns a final checkpoint with the configured epoch.
 - Only `extras["metrics_history"]` is read from the restored checkpoint.
   Arbitrary extras and metadata are not preserved.
-- The resumed run needs re-iterable dataloaders, because the trainer iterates
-  them once per epoch. The example wraps generator output in `list(...)`.
+- The resumed run uses re-iterable Grain-backed dataloaders. Each new trainer
+  epoch gets a fresh iterator; the current trainer does not restore a
+  mid-epoch dataloader position.
 
 ## Starting from a checkpoint but a new optimizer
 

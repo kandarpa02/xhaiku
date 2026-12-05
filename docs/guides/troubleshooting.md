@@ -110,26 +110,69 @@ Only two loaders are used; additional entries are ignored.
 
 ## `TypeError: 'function' object is not iterable`
 
-The trainer iterates each dataloader directly; it does not call it. Pass an
-iterable of batches:
+The trainer iterates each dataloader directly; it does not call it. Pass a
+`NumpyDataLoader` or another re-iterable batch source:
 
 ```python
-# Wrong: this is a function.
-train_loader = make_loader(50, seed=1)
+from xhaiku.data import NumpyDataLoader
 
-# Correct: a re-iterable list of batches.
-train_loader = list(make_loader(50, seed=1))
+# Correct: a Grain-backed iterable of batches.
+train_loader = NumpyDataLoader(
+    (x_arr, y_arr),
+    batch_size=32,
+    shuffle=True,
+    seed=42,
+)
 ```
 
-A generator object also iterates, but it is exhausted after one epoch. Wrap it
-in `list(...)` if training runs for more than one epoch.
+A generator object also iterates, but it is exhausted after one epoch. Avoid
+passing a generator object directly to `trainer`.
+
+## NPZ loading reports missing keys
+
+The default member names are `x` and `y`. Configure names that match your
+archive:
+
+```python
+loader = NumpyDataLoader.from_npz(
+    "train.npz",
+    keys=("images", "labels"),
+    batch_size=32,
+)
+```
+
+The error lists the available keys. NPZ arrays must have matching first
+dimensions, and `mmap=True` is available only for `.npy` files.
+
+## JIT compilation fails inside a dataloader transform
+
+Only pure numerical functions passed to `.jax_map()` are compiled. Do not call
+`np.load`, use NumPy operations on traced JAX arrays, advance iterators, or
+return data-dependent shapes from a JIT-compiled transform. Use `.map()` for
+host-side NumPy preprocessing, and `.jax_map()` for pure `jax.numpy` batch
+operations. Use `jit=False` while debugging.
+
+## Grain worker processes fail on Windows
+
+`NumpyDataLoader` rejects `num_workers > 0` on Windows because Grain's
+multiprocess shared-memory transport is unreliable there. Use host-side thread
+prefetching instead:
+
+```python
+loader = NumpyDataLoader(
+    ("train_x.npy", "train_y.npy"),
+    batch_size=128,
+    mmap=True,
+    num_threads=4,
+    prefetch_buffer_size=8,
+)
+```
 
 ## Validation loader runs out of batches after the first epoch
 
 This usually means a generator object was passed instead of a re-iterable
-container. The first epoch consumes it, so later epochs see no batches.
-Materialize it with `list(...)` or return a fresh iterable from your data
-pipeline.
+loader. The first epoch consumes it, so later epochs see no batches. Use
+`NumpyDataLoader` or another re-iterable container.
 
 ## `ZeroDivisionError` or a modulo error
 

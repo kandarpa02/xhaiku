@@ -38,10 +38,10 @@ trainer(
 
 !!! warning "Dataloaders are iterables, not loader functions"
 
-    The trainer iterates each loader directly (`for batch in loader:`). Pass a
-    list or another re-iterable object of batches. A loader function raises
-    `TypeError: 'function' object is not iterable`, and a generator object is
-    exhausted after a single epoch.
+    The trainer iterates each loader directly (`for batch in loader:`).
+    `xhaiku.data.NumpyDataLoader` is the recommended re-iterable loader. A
+    loader function raises `TypeError: 'function' object is not iterable`, and
+    a generator object is exhausted after a single epoch.
 
 ## Loop order
 
@@ -154,7 +154,8 @@ The trainer prints:
 
 ## What the trainer does not do
 
-- It does not shuffle, batch, prefetch, or otherwise manage data.
+- It does not shuffle, batch, prefetch, or otherwise manage data itself. Use
+  `xhaiku.data.NumpyDataLoader` for a Grain-backed data pipeline.
 - It does not create optimizers or learning-rate schedules.
 - It does not apply `checkpoint.scheduler_state`; it only carries it into saved
   checkpoints.
@@ -162,6 +163,14 @@ The trainer prints:
 - It does not preserve arbitrary `checkpoint.extras` or
   `checkpoint.metadata` in the returned checkpoint.
 - It does not pass an RNG key to `model_apply`.
+
+## Data pipeline integration
+
+Use `xhaiku.data.NumpyDataLoader` for Grain-backed NumPy, NPY, and NPZ data.
+The loader handles lazy reads, deterministic epoch shuffling, batching,
+host-side transforms, and prefetching. Its `.jax_map()` method JIT-compiles
+pure numerical batch functions; the Python iterator and file I/O are not JIT
+compiled. See [Data loading](../guides/data-loading.md).
 
 ## Distributed training
 

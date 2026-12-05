@@ -47,6 +47,13 @@ checkpointing.
     See how the model transformation, training loop, metrics, and checkpoints
     fit together.
 
+-   **[Data loading](guides/data-loading.md)**
+
+    ---
+
+    Load NumPy, NPY, and NPZ data with Grain, prefetching, and JIT-compiled
+    JAX batch transforms.
+
 -   **[API reference](reference/api.md)**
 
     ---
@@ -61,6 +68,7 @@ checkpointing.
 | --- | --- |
 | Initialize a Haiku module and get a forward function | `xhaiku.transform` |
 | Container for initialized parameters and `forward` | `xhaiku.Bucket` |
+| Grain-backed NumPy/NPY/NPZ data loading | `xhaiku.data.NumpyDataLoader` |
 | Training loop with validation, metrics, and checkpointing | `xhaiku.training_tools.trainer` |
 | Training configuration | `xhaiku.training_tools.TrainConfig` |
 | Save and restore training state | `xhaiku.training_tools.Checkpoint` |

@@ -16,6 +16,12 @@ you have completed the [installation](../getting-started/installation.md).
 
     Build a train/validation loop with metrics and epoch checkpoints.
 
+-   **[Data loading](data-loading.md)**
+
+    ---
+
+    Load NumPy, NPY, and NPZ data with Grain, prefetching, and JAX transforms.
+
 -   **[Resuming training](resuming-training.md)**
 
     ---

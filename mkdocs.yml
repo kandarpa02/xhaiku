@@ -112,6 +112,7 @@ nav:
   - Guides:
       - guides/index.md
       - Training a model: guides/training.md
+      - Data loading: guides/data-loading.md
       - Resuming training: guides/resuming-training.md
       - Custom metrics: guides/custom-metrics.md
       - Checkpoint management: guides/checkpoints.md

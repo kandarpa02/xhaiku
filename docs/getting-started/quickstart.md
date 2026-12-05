@@ -18,13 +18,12 @@ so the program is self-contained.
     python -m pip install optax
     ```
 
-!!! warning "Dataloaders are iterables, not loader functions"
+!!! tip "Grain-backed dataloaders"
 
-    `trainer` iterates each item in `dataloaders` directly. Pass a list or
-    another re-iterable object of batches. A generator object is exhausted
-    after one epoch, and a loader function raises
-    `TypeError: 'function' object is not iterable`. The example calls the
-    generator function and wraps the result in `list(...)`.
+    `NumpyDataLoader` accepts NumPy array pairs, `.npy` path pairs, `.npz`
+    archives, or `(x, y)` samples. It is re-iterable across epochs, supports
+    deterministic shuffling, batching, and prefetching, and can convert output
+    batches to JAX arrays. See [Data loading](../guides/data-loading.md).
 
 ## Complete example
 
@@ -32,9 +31,11 @@ so the program is self-contained.
 import jax
 import jax.numpy as jnp
 import haiku as hk
+import numpy as np
 import optax
 
 from xhaiku import transform
+from xhaiku.data import NumpyDataLoader
 from xhaiku.training_tools import Accuracy, Checkpoint, TrainConfig, trainer
 
 
@@ -47,18 +48,12 @@ class MLP(hk.Module):
         return hk.Linear(10)(x)
 
 
-def make_loader(steps, seed):
-    """Yield (x, y) batches."""
-    for step in range(steps):
-        key = jax.random.fold_in(jax.random.PRNGKey(seed), step)
-        x = jax.random.normal(key, (32, 784))
-        y = jax.random.randint(
-            jax.random.fold_in(key, 1),
-            (32,),
-            minval=0,
-            maxval=10,
-        )
-        yield x, y
+def make_arrays(num_samples, seed):
+    """Create an aligned pair of synthetic NumPy arrays."""
+    rng = np.random.default_rng(seed)
+    x = rng.normal(size=(num_samples, 784)).astype(np.float32)
+    y = rng.integers(0, 10, size=num_samples, dtype=np.int32)
+    return x, y
 
 
 def loss_fn(params, batch, apply_fn):
@@ -88,10 +83,19 @@ config = TrainConfig(
     checkpoint_dir="./checkpoints",
 )
 
-# 4. Materialize the batches as lists. The trainer iterates the loaders
-#    directly, so each loader must be re-iterable across epochs.
-train_loader = list(make_loader(20, seed=1))
-val_loader = list(make_loader(5, seed=2))
+# 4. Build re-iterable Grain-backed loaders. Each epoch reshuffles the
+#    training samples deterministically from the base seed.
+train_loader = NumpyDataLoader(
+    make_arrays(640, seed=1),
+    batch_size=32,
+    shuffle=True,
+    seed=42,
+    drop_remainder=True,
+).to_jax()
+val_loader = NumpyDataLoader(
+    make_arrays(160, seed=2),
+    batch_size=32,
+).to_jax()
 
 result = trainer(
     model.forward,

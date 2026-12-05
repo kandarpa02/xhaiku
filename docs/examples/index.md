@@ -46,6 +46,6 @@ python -m pip install optax
 
 - Models are Haiku modules.
 - Inputs are synthetic arrays created with `jax.random`.
-- Loaders are re-iterable containers of batches, usually lists.
+- Loaders are re-iterable `NumpyDataLoader` pipelines backed by Grain.
 - The first loader is training data; the second is validation data.
 - Checkpoints are written under `./checkpoints`.

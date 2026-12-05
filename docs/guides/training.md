@@ -55,33 +55,41 @@ validation.
 
 ## 4. Create dataloaders
 
-A dataloader is an iterable of batches. The trainer iterates it directly once
-per epoch, so it must be re-iterable. Materialize generated batches as a list.
+`NumpyDataLoader` provides a Grain-backed pipeline that is directly compatible
+with `trainer`. It accepts arrays, `.npy` path pairs, `.npz` archives, or `(x,
+y)` samples. Use `drop_remainder=True` to keep training batch shapes static.
 
 ```python
-def make_batches(steps, seed):
-    for step in range(steps):
-        key = jax.random.fold_in(jax.random.PRNGKey(seed), step)
-        x = jax.random.normal(key, (32, 784))
-        y = jax.random.randint(
-            jax.random.fold_in(key, 1),
-            (32,),
-            minval=0,
-            maxval=10,
-        )
-        yield x, y
+import numpy as np
+
+from xhaiku.data import NumpyDataLoader
 
 
-train_loader = list(make_batches(50, seed=1))
-val_loader = list(make_batches(10, seed=2))
+def make_arrays(num_samples, seed):
+    rng = np.random.default_rng(seed)
+    x = rng.normal(size=(num_samples, 784)).astype(np.float32)
+    y = rng.integers(0, 10, size=num_samples, dtype=np.int32)
+    return x, y
+
+
+train_loader = NumpyDataLoader(
+    make_arrays(1600, seed=1),
+    batch_size=32,
+    shuffle=True,
+    seed=42,
+    drop_remainder=True,
+    prefetch_buffer_size=2,
+).to_jax()
+
+val_loader = NumpyDataLoader(
+    make_arrays(320, seed=2),
+    batch_size=32,
+).to_jax()
 ```
 
-!!! warning "Do not pass a loader function"
-
-    The trainer iterates each loader directly. Passing a function raises
-    `TypeError: 'function' object is not iterable`. A generator object is
-    exhausted after one epoch, so wrap it in `list(...)` or use another
-    re-iterable container.
+Every trainer epoch calls `iter(train_loader)` and receives a fresh Grain
+iterator. See [Data loading](data-loading.md) for file sources, transforms,
+prefetching, and JIT-compiled batch operations.
 
 Use the tuple form `(x, y)` or a dictionary with `"x"` and `"y"` keys so the
 trainer can update metrics.
@@ -186,12 +194,11 @@ disk.
 
 ## Notes on data pipelines
 
-xhaiku does not provide batching, shuffling, prefetching, or dataset abstractions.
-Those responsibilities belong to your loader. The only requirements are:
+`NumpyDataLoader` is the recommended pipeline for NumPy, `.npy`, and `.npz`
+data. The trainer accepts any other re-iterable loader as long as it:
 
-1. The loader is an iterable of batches, not a function.
-2. It can be iterated once per epoch, so prefer a list over a one-shot
-   generator.
-3. Each batch is a tuple/list of at least two items or a dict with `"x"` and
+1. Is an iterable of batches, not a function.
+2. Can be iterated once per epoch, so avoid a one-shot generator.
+3. Produces tuple/list batches of at least two items or dicts with `"x"` and
    `"y"` keys if you want metrics to update.
-4. The loader contains at least one batch per epoch.
+4. Contains at least one batch per epoch.

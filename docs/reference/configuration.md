@@ -49,18 +49,29 @@ model = transform(
 ## Dataloader contract
 
 ```python
-# A list of batches is re-iterable across epochs.
-train_loader = [batch for batch in data]
+from xhaiku.data import NumpyDataLoader
+
+train_loader = NumpyDataLoader(
+    "train.npz",
+    batch_size=32,
+    shuffle=True,
+    seed=42,
+    drop_remainder=True,
+).to_jax()
 ```
 
 - Each loader must be an iterable of batches, not a function.
 - The trainer iterates it directly once per epoch.
+- `NumpyDataLoader` supplies re-iterable, Grain-backed batches for NumPy,
+  `.npy`, and `.npz` sources.
 - A loader function raises `TypeError: 'function' object is not iterable`.
-- A generator object works for one epoch and is then exhausted. Wrap a
-  generator in `list(...)` if you need multiple epochs.
+- A generator object works for one epoch and is then exhausted. Use
+  `NumpyDataLoader` or another re-iterable object for multiple epochs.
 - The first loader is training data; the second is validation data.
 - Only the first two loaders are used.
 - Each loader should contain at least one batch per epoch.
+
+See [Data loading](../guides/data-loading.md) for the complete configuration.
 
 ## Batch contract
 

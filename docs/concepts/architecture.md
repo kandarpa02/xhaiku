@@ -5,9 +5,9 @@ description: How the xhaiku modules fit together.
 
 # Architecture
 
-xhaiku has three cooperating layers: model transformation, training tools, and
-the type system. The library is small enough that the entire public surface can
-be read in one sitting.
+xhaiku has four cooperating layers: model transformation, training tools, data
+loading, and the type system. The library is small enough that the entire
+public surface can be read in one sitting.
 
 ## Data flow
 
@@ -58,11 +58,22 @@ Haiku module class, constructs it, transforms it, and initializes it.
 | `checkpoint.py` | `Checkpoint` |
 | `metrics.py` | `Metric` and the built-in metric classes |
 
+`xhaiku/data/` contains `NumpyDataLoader`, a Grain-backed pipeline for NumPy
+arrays, `.npy` path pairs, and `.npz` archives. It supports re-iterable epochs,
+host-side transforms and prefetching, and optional JIT-compiled JAX batch
+transforms. See [Data loading](../guides/data-loading.md).
+
 The trainer owns the loop, but it deliberately does not own data loading,
 shuffling, batching, scheduling, or model architecture. Those remain the
 caller's responsibility.
 
-## Layer 3: type system
+## Layer 3: data loading
+
+`xhaiku/data/` provides a Grain-backed `NumpyDataLoader` for NumPy, NPY, and NPZ
+sources. File I/O, shuffling, batching, and host prefetching stay outside JAX.
+Pure numerical batch transforms can be JIT-compiled separately.
+
+## Layer 4: type system
 
 `xhaiku/typing.py` defines aliases used throughout the package:
 
@@ -81,8 +92,14 @@ caller's responsibility.
 - **Small public surface.** The top-level package exports only `transform`,
   `Bucket`, and `Checkpoint`. Everything else is available from
   `xhaiku.training_tools`.
-- **No data-pipeline assumptions.** Dataloaders are iterables of batches.
-  xhaiku does not require a particular dataset library.
+- **Small public surface.** The top-level package exports only `transform`,
+  `Bucket`, and `Checkpoint`. Everything else is available from
+  `xhaiku.training_tools` and `xhaiku.data`.
+- **Re-iterable dataloaders.** `xhaiku.data.NumpyDataLoader` uses Grain for
+  lazy NumPy, `.npy`, and `.npz` loading, deterministic shuffling, batching,
+  and host-side prefetching. JAX transformations apply to individual batches.
+- **JAX-native.** The trainer uses `jax.jit` for the model apply function and
+  `jax.value_and_grad` for gradients.
 - **JAX-native.** The trainer uses `jax.jit` for the model apply function and
   `jax.value_and_grad` for gradients.
 

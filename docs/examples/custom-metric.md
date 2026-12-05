@@ -13,9 +13,11 @@ custom F1 score. The model returns probabilities, so the metric threshold of
 import jax
 import jax.numpy as jnp
 import haiku as hk
+import numpy as np
 import optax
 
 from xhaiku import transform
+from xhaiku.data import NumpyDataLoader
 from xhaiku.training_tools import (
     BinaryAccuracy,
     Checkpoint,
@@ -63,16 +65,11 @@ class BinaryMLP(hk.Module):
         return jax.nn.sigmoid(hk.Linear(1)(x))
 
 
-def make_batches(steps, seed):
-    for step in range(steps):
-        key = jax.random.fold_in(jax.random.PRNGKey(seed), step)
-        x = jax.random.normal(key, (64, 32))
-        y = jax.random.bernoulli(
-            jax.random.fold_in(key, 1),
-            p=0.5,
-            shape=(64, 1),
-        ).astype(jnp.float32)
-        yield x, y
+def make_arrays(num_samples, seed):
+    rng = np.random.default_rng(seed)
+    x = rng.normal(size=(num_samples, 32)).astype(np.float32)
+    y = rng.integers(0, 2, size=(num_samples, 1), dtype=np.int32)
+    return x, y
 
 
 def loss_fn(params, batch, apply_fn):
@@ -101,11 +98,22 @@ def main():
         checkpoint_dir="./checkpoints",
     )
 
+    train_loader = NumpyDataLoader(
+        make_arrays(1280, seed=1),
+        batch_size=64,
+        shuffle=True,
+        seed=42,
+    ).to_jax()
+    val_loader = NumpyDataLoader(
+        make_arrays(320, seed=2),
+        batch_size=64,
+    ).to_jax()
+
     result = trainer(
         model.forward,
         loss_fn,
         optimizer,
-        [list(make_batches(20, seed=1)), list(make_batches(5, seed=2))],
+        [train_loader, val_loader],
         checkpoint=initial_checkpoint,
         config=config,
         metrics=[
@@ -134,4 +142,5 @@ if __name__ == "__main__":
   metric.
 - The trainer resets both metrics at the start of each epoch and before
   validation.
-- The loaders are lists so the trainer can re-iterate them on every epoch.
+- The loaders use Grain for re-iterable epochs and transfer output batches to
+  JAX arrays with `.to_jax()`.

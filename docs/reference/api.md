@@ -127,6 +127,73 @@ stopping, or pass an RNG key to `model_apply`.
     `TypeError: 'function' object is not iterable`, and a generator object is
     exhausted after one epoch. Use a list or another re-iterable object.
 
+## `NumpyDataLoader`
+
+```python
+from xhaiku.data import NumpyDataLoader
+
+NumpyDataLoader(
+    source,
+    *,
+    batch_size=32,
+    shuffle=False,
+    seed=None,
+    drop_remainder=False,
+    keys=("x", "y"),
+    mmap=False,
+    dtype=None,
+    map_fn=None,
+    num_threads=0,
+    prefetch_buffer_size=2,
+    num_workers=0,
+    per_worker_buffer_size=1,
+)
+```
+
+Grain-backed, re-iterable loader yielding `(x, y)` batches. Each iteration is
+one epoch. Every epoch gets a fresh Grain iterator and, with shuffling enabled,
+a deterministic epoch-specific order.
+
+| Parameter | Description |
+| --- | --- |
+| `source` | `(x, y)` NumPy arrays, `(x_path, y_path)` `.npy` paths, one `.npz` path, or an iterable of `(x, y)` samples. |
+| `batch_size` | Positive number of samples per batch. |
+| `shuffle` | Enable deterministic shuffling. Requires `seed`. |
+| `seed` | Base integer seed from `0` through `2**32 - 1`. |
+| `drop_remainder` | Drop incomplete final batches to keep shapes static. |
+| `keys` | NPZ member names for inputs and targets. Default: `("x", "y")`. |
+| `mmap` | Read `.npy` inputs with `mmap_mode="r"`. Not available for `.npz`. |
+| `dtype` | Input dtype or `(x_dtype, y_dtype)` pair. `None` leaves dtypes unchanged. |
+| `map_fn` | Optional host-side sample transform applied before batching. |
+| `num_threads` | Grain reader threads. Default: `0`. |
+| `prefetch_buffer_size` | Host-side prefetch buffer. Default: `2`; `0` disables it. |
+| `num_workers` | Grain worker processes on supported non-Windows platforms. |
+| `per_worker_buffer_size` | Buffered elements per worker process. |
+
+### Constructors
+
+```python
+NumpyDataLoader.from_arrays(x, y, **options)
+NumpyDataLoader.from_npy(x_path, y_path, **options)
+NumpyDataLoader.from_npz(path, keys=("x", "y"), **options)
+```
+
+### Methods
+
+```python
+len(loader)                         # batches per epoch
+iter(loader)                        # fresh one-epoch iterator
+loader.epochs(num_epochs)           # re-iterable multi-epoch sequence
+loader.map(transform)               # host-side per-sample transform
+loader.jax_map(transform, key=None, jit=True)  # per-batch JAX transform
+loader.to_jax(device=None)           # convert output leaves to JAX arrays
+```
+
+`.map()` and `.jax_map()` return new loaders. With `key`, a JAX transform is
+called as `transform(batch, derived_key)`. Only pure JAX batch functions are
+JIT-compiled; file reading, Python iteration, shuffling, and prefetching remain
+host-side. See [Data loading](../guides/data-loading.md).
+
 ## `TrainConfig`
 
 ```python

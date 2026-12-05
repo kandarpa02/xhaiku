@@ -18,7 +18,7 @@ A high-level, hassle-free machine learning library built on top of DeepMind's Ha
   - [Training Tools](#training-tools)
     - [Trainer](#trainer)
     - [Metrics](#metrics)
-  - [Type System](#type-system)
+  - [Data Loading](#data-loading)
 - [Examples](#examples)
 - [Documentation](#documentation)
 - [Contributing](#contributing)
@@ -28,6 +28,7 @@ A high-level, hassle-free machine learning library built on top of DeepMind's Ha
 
 - **Simplified Model Transformation**: Effortless conversion of Haiku modules to transformed functions with automatic parameter initialization
 - **High-Level Training Loop**: Comprehensive trainer that handles training loops, metrics computation, and checkpointing automatically
+- **Grain-Backed Data Loading**: NumPy, NPY, and NPZ sources with deterministic shuffling, batching, prefetching, and JIT-compiled JAX batch transforms
 - **Comprehensive Metrics System**: Keras-like metric classes for tracking accuracy, loss, and custom metrics during training
 - **Checkpoint Management**: Built-in checkpoint saving and loading with optimizer and scheduler state persistence
 - **Type Safety**: Comprehensive type annotations using JAX and Haiku types
@@ -56,6 +57,7 @@ pip install -e .
 - **JAX** 0.10.2 - Composable transformations for numerical computing
 - **dm-haiku** 0.0.16 - Functional API for neural networks
 - **NumPy** 2.3.5 - Numerical computing
+- **Grain** 0.2.19 - Deterministic, high-performance data pipelines
 
 These will be automatically installed with xhaiku.
 
@@ -69,6 +71,7 @@ import jax.numpy as jnp
 import haiku as hk
 import optax
 from xhaiku import transform
+from xhaiku.data import NumpyDataLoader
 from xhaiku.training_tools import trainer, TrainConfig, Checkpoint, Accuracy
 
 # Define your Haiku model
@@ -95,11 +98,14 @@ def loss_fn(params, batch, apply_fn):
         optax.softmax_cross_entropy_with_integer_labels(logits, y)
     )
 
-# Create a re-iterable data loader (the trainer iterates it directly)
-train_loader = [
-    (jnp.ones((32, 784)), jnp.zeros((32,), dtype=jnp.int32))
-    for _ in range(100)
-]
+# Create a Grain-backed, re-iterable data loader
+train_loader = NumpyDataLoader(
+    (jnp.ones((3200, 784)), jnp.zeros((3200,), dtype=jnp.int32)),
+    batch_size=32,
+    shuffle=True,
+    seed=42,
+    drop_remainder=True,
+).to_jax()
 
 # Create checkpoint and train
 initial_checkpoint = Checkpoint(
@@ -192,7 +198,83 @@ User Code
 Checkpoint (Final state)
 ```
 
-### 3. Type System (`xhaiku/typing.py`)
+### 3. Data Loading (`xhaiku/data/`)
+
+`NumpyDataLoader` uses [Grain](https://github.com/google/grain) to build lazy,
+re-iterable pipelines that yield `(x, y)` batches directly compatible with the
+trainer:
+
+```python
+from xhaiku.data import NumpyDataLoader
+
+# NumPy array pairs
+loader = NumpyDataLoader((x_arr, y_arr), batch_size=32)
+
+# Two NPY files, optionally memory-mapped
+loader = NumpyDataLoader.from_npy(
+    "train_x.npy", "train_y.npy", batch_size=32, mmap=True
+)
+
+# One NPZ archive; defaults to x/y members
+loader = NumpyDataLoader.from_npz("train.npz", batch_size=32)
+
+# Custom NPZ member names
+loader = NumpyDataLoader.from_npz(
+    "train.npz", keys=("images", "labels"), batch_size=32
+)
+
+# Deterministic shuffling, fixed shapes, host prefetching, and JAX arrays
+train_loader = NumpyDataLoader(
+    (x_arr, y_arr),
+    batch_size=128,
+    shuffle=True,
+    seed=42,
+    drop_remainder=True,
+    num_threads=4,
+    prefetch_buffer_size=8,
+).to_jax()
+```
+
+Every `for batch in loader` starts one epoch. For a multi-epoch sequence:
+
+```python
+for x, y in train_loader.epochs(5):
+    ...
+```
+
+Host-side sample transforms run before batching:
+
+```python
+loader = loader.map(lambda sample: (sample[0] / 255.0, sample[1]))
+```
+
+Pure JAX batch transforms can be JIT-compiled with `.jax_map()`:
+
+```python
+def normalize_batch(batch):
+    x, y = batch
+    return (x - x.mean()) / (x.std() + 1e-6), y
+
+loader = loader.jax_map(normalize_batch)  # jit=True by default
+```
+
+Stochastic transforms accept a derived key:
+
+```python
+def add_noise(batch, key):
+    x, y = batch
+    return x + 0.01 * jax.random.normal(key, x.shape), y
+
+loader = loader.jax_map(add_noise, key=jax.random.PRNGKey(42))
+```
+
+Only the numerical batch function is JIT-compiled. File I/O, iterator state,
+shuffling, batching, and prefetching remain host-side. Use `drop_remainder=True`
+to keep JIT input shapes static. See the
+[data-loading guide](https://kandarpa02.github.io/xhaiku/guides/data-loading/)
+for performance options and platform limitations.
+
+### 4. Type System (`xhaiku/typing.py`)
 
 Common type aliases for improved code clarity:
 
@@ -583,6 +665,7 @@ import jax.numpy as jnp
 import haiku as hk
 import optax
 from xhaiku import transform, Bucket
+from xhaiku.data import NumpyDataLoader
 from xhaiku.training_tools import trainer, TrainConfig, Checkpoint, Accuracy
 
 # Define model
@@ -610,16 +693,19 @@ def loss_fn(params, batch, apply_fn):
         optax.softmax_cross_entropy_with_integer_labels(logits, y)
     )
 
-# Create re-iterable data loaders (the trainer iterates them directly)
-train_loader = [
-    (jnp.ones((32, 784)), jnp.zeros((32,), dtype=jnp.int32))
-    for _ in range(100)
-]
+# Create Grain-backed, re-iterable data loaders
+train_loader = NumpyDataLoader(
+    (jnp.ones((3200, 784)), jnp.zeros((3200,), dtype=jnp.int32)),
+    batch_size=32,
+    shuffle=True,
+    seed=42,
+    drop_remainder=True,
+).to_jax()
 
-val_loader = [
-    (jnp.ones((32, 784)), jnp.zeros((32,), dtype=jnp.int32))
-    for _ in range(20)
-]
+val_loader = NumpyDataLoader(
+    (jnp.ones((640, 784)), jnp.zeros((640,), dtype=jnp.int32)),
+    batch_size=32,
+).to_jax()
 
 # Setup training
 config = TrainConfig(
@@ -897,9 +983,9 @@ mkdocs serve
 mkdocs build --strict
 ```
 
-The repository does not currently include a test suite or lint configuration.
-If you add behavior, add focused tests and document how to run them in your pull
-request.
+# Install the test dependencies and run tests
+pip install -r requirements-dev.txt
+python -m pytest tests -q
 
 ## Troubleshooting
 
@@ -916,8 +1002,8 @@ request.
 - Verify the file is a valid xhaiku checkpoint (created with `Checkpoint.save()`)
 
 **Issue: `TypeError: 'function' object is not iterable`**
-- Pass iterables of batches, not loader functions: `[list(make_batches(...))]`
-- A generator object is exhausted after one epoch; wrap it in `list(...)`
+- Pass a `NumpyDataLoader` or another re-iterable source of batches, not a loader function
+- A generator object is exhausted after one epoch; use `NumpyDataLoader` for re-iterable epochs
 
 **Issue: Metrics not appearing in console output**
 - Ensure metrics are passed as a list: `metrics=[Accuracy(), ...]`
