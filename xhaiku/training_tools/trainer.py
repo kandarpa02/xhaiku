@@ -55,9 +55,9 @@ def _update_metrics(
     targets = _batch_targets(batch)
     if predictions is None or targets is None:
         raise ValueError(
-            "Metrics require loss_fn to return predictions as auxiliary output. "
-            "Return (loss, {'predictions': predictions}) or "
-            "(loss, predictions) from loss_fn."
+            "Metrics require train_fn or val_fn to return predictions as "
+            "auxiliary output. Return (loss, {'predictions': predictions}) or "
+            "(loss, predictions)."
         )
     for metric in metrics:
         metric.update(predictions, targets)
@@ -79,26 +79,102 @@ def _mean(values: list[float]) -> float:
     return sum(values) / len(values)
 
 
+def _normalize_static_config(
+    function: Callable,
+    argnames: str | Iterable[str] | None,
+    kwargs: Mapping[str, Any] | None,
+    *,
+    function_name: str,
+    mode: str,
+) -> tuple[tuple[str, ...], dict[str, Any]]:
+    """Validate a function's static JIT configuration."""
+    if isinstance(argnames, str):
+        names = (argnames,)
+    else:
+        try:
+            names = tuple(argnames) if argnames is not None else ()
+        except TypeError as error:
+            raise TypeError(
+                f"{function_name}_static_argnames must be a string or iterable "
+                "of strings."
+            ) from error
+    if not all(isinstance(name, str) and name for name in names):
+        raise TypeError(
+            f"{function_name}_static_argnames must contain nonempty strings."
+        )
+    if len(set(names)) != len(names):
+        raise ValueError(
+            f"{function_name}_static_argnames must not contain duplicates."
+        )
+    if "params" in names or "batch" in names:
+        raise ValueError("params and batch must remain traced JAX arguments.")
+
+    values = dict(kwargs or {})
+    unknown = set(values) - set(names)
+    if unknown:
+        raise ValueError(
+            f"{function_name}_static_kwargs contains arguments absent from "
+            f"{function_name}_static_argnames: {sorted(unknown)!r}."
+        )
+    if "is_training" in values:
+        raise ValueError(
+            "is_training is managed by the trainer and cannot be overridden."
+        )
+
+    try:
+        signature = inspect.signature(function)
+    except (TypeError, ValueError):
+        signature = None
+    if signature is not None:
+        parameters = signature.parameters
+        missing = set(names) - set(parameters)
+        has_var_keyword = any(
+            parameter.kind is inspect.Parameter.VAR_KEYWORD
+            for parameter in parameters.values()
+        )
+        if missing and not has_var_keyword:
+            raise ValueError(
+                f"{function_name}_fn does not accept static arguments "
+                f"{sorted(missing)!r}."
+            )
+        for name in names:
+            parameter = parameters.get(name)
+            if parameter is not None and parameter.kind not in (
+                inspect.Parameter.KEYWORD_ONLY,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            ):
+                raise ValueError(
+                    f"Static {mode} argument {name!r} must be a named parameter."
+                )
+    return names, values
+
+
 def trainer(
-    loss_fn: Callable,
+    train_fn: Callable,
     optimizer,
     dataloaders: list[Iterable],
     checkpoint: Checkpoint,
     config: TrainConfig | None = None,
     metrics: list[Metric] | None = None,
-    static_argnames: str | Iterable[str] | None = ("is_training",),
-    static_kwargs: Mapping[str, Any] | None = None,
+    val_fn: Callable | None = None,
+    train_static_argnames: str | Iterable[str] | None = ("is_training",),
+    train_static_kwargs: Mapping[str, Any] | None = None,
+    val_static_argnames: str | Iterable[str] | None = None,
+    val_static_kwargs: Mapping[str, Any] | None = None,
 ) -> Checkpoint:
-    """Train a model with one compiled train step and one compiled eval step.
+    """Train with separate compiled training and validation functions.
 
-    ``loss_fn`` owns the model invocation and must accept ``(params, batch)``.
-    It may additionally accept keyword-only static configuration. The default
-    ``static_argnames=('is_training',)`` supplies ``True`` for training and
-    ``False`` for evaluation, which allows Python branching on training mode.
+    ``train_fn`` owns the training model invocation and accepts
+    ``(params, batch)``. ``val_fn`` optionally owns the validation invocation;
+    when omitted, ``train_fn`` is reused for validation. Each function may
+    return a scalar loss, ``(loss, predictions)``, or
+    ``(loss, {'predictions': predictions})``.
 
-    A loss may return a scalar, ``(loss, predictions)``, or
-    ``(loss, {'predictions': predictions})``. Auxiliary predictions are used by
-    metrics without running a second forward pass.
+    Static argument configuration is independent for the two compiled steps.
+    When ``val_fn`` is omitted and no validation configuration is supplied,
+    train static configuration is inherited. If ``is_training`` is listed in
+    either static argument container, the trainer supplies ``True`` for
+    training and ``False`` for validation automatically.
     """
     if config is None:
         config = TrainConfig()
@@ -106,66 +182,49 @@ def trainer(
         raise ValueError("At least one dataloader (train) must be provided.")
     if checkpoint is None:
         raise ValueError("checkpoint must be provided for trainer initialization.")
-    if not callable(loss_fn):
-        raise TypeError("loss_fn must be callable.")
+    if not callable(train_fn):
+        raise TypeError("train_fn must be callable.")
+    if val_fn is not None and not callable(val_fn):
+        raise TypeError("val_fn must be callable when provided.")
     if not hasattr(optimizer, "init") or not hasattr(optimizer, "update"):
         raise TypeError("optimizer must provide init(params) and update(...).")
     if config.num_epochs < 0:
         raise ValueError("num_epochs must be non-negative.")
     if config.log_interval <= 0 or config.checkpoint_interval <= 0:
         raise ValueError("log_interval and checkpoint_interval must be positive.")
-    if isinstance(static_argnames, str):
-        static_names = (static_argnames,)
-    else:
-        try:
-            static_names = tuple(static_argnames) if static_argnames is not None else ()
-        except TypeError as error:
-            raise TypeError("static_argnames must be a string or iterable of strings.") from error
-    if not all(isinstance(name, str) and name for name in static_names):
-        raise TypeError("static_argnames must contain nonempty strings.")
-    if len(set(static_names)) != len(static_names):
-        raise ValueError("static_argnames must not contain duplicates.")
-    if "params" in static_names or "batch" in static_names:
-        raise ValueError("params and batch must remain traced JAX arguments.")
-    static_values = dict(static_kwargs or {})
-    unknown_static = set(static_values) - set(static_names)
-    if unknown_static:
-        raise ValueError(
-            f"static_kwargs contains arguments absent from static_argnames: "
-            f"{sorted(unknown_static)!r}."
-        )
-    if "is_training" in static_values:
-        raise ValueError("is_training is managed by the trainer and cannot be overridden.")
 
-    try:
-        signature = inspect.signature(loss_fn)
-    except (TypeError, ValueError):
-        signature = None
-    if signature is not None:
-        parameters = signature.parameters
-        missing = set(static_names) - set(parameters)
-        has_var_keyword = any(
-            parameter.kind is inspect.Parameter.VAR_KEYWORD
-            for parameter in parameters.values()
-        )
-        if missing and not has_var_keyword:
-            raise ValueError(
-                f"loss_fn does not accept static arguments {sorted(missing)!r}."
-            )
-        for name in static_names:
-            parameter = parameters.get(name)
-            if parameter is not None and parameter.kind not in (
-                inspect.Parameter.KEYWORD_ONLY,
-                inspect.Parameter.POSITIONAL_OR_KEYWORD,
-            ):
-                raise ValueError(f"Static loss argument {name!r} must be a named parameter.")
+    # If no validation configuration is supplied, inherit the training static
+    # configuration whether validation uses train_fn or a separate val_fn.
+    if val_static_argnames is None:
+        val_static_argnames = train_static_argnames
+    if val_static_kwargs is None:
+        val_static_kwargs = train_static_kwargs
+    validation_fn = train_fn if val_fn is None else val_fn
 
-    def compute_loss(params, batch, **kwargs):
-        return _split_loss_output(loss_fn(params, batch, **kwargs))
+    train_names, train_values = _normalize_static_config(
+        train_fn,
+        train_static_argnames,
+        train_static_kwargs,
+        function_name="train",
+        mode="training",
+    )
+    val_names, val_values = _normalize_static_config(
+        validation_fn,
+        val_static_argnames,
+        val_static_kwargs,
+        function_name="val",
+        mode="validation",
+    )
+
+    def compute_train_loss(params, batch, **kwargs):
+        return _split_loss_output(train_fn(params, batch, **kwargs))
+
+    def compute_val_loss(params, batch, **kwargs):
+        return _split_loss_output(validation_fn(params, batch, **kwargs))
 
     def train_step(params, opt_state, batch, **kwargs):
         (loss, predictions), gradients = jax.value_and_grad(
-            compute_loss,
+            compute_train_loss,
             has_aux=True,
         )(params, batch, **kwargs)
         updates, opt_state = optimizer.update(gradients, opt_state, params)
@@ -173,10 +232,10 @@ def trainer(
         return params, opt_state, loss, predictions
 
     def eval_step(params, batch, **kwargs):
-        return compute_loss(params, batch, **kwargs)
+        return compute_val_loss(params, batch, **kwargs)
 
-    train_step = jax.jit(train_step, static_argnames=static_names)
-    eval_step = jax.jit(eval_step, static_argnames=static_names)
+    train_step = jax.jit(train_step, static_argnames=train_names)
+    eval_step = jax.jit(eval_step, static_argnames=val_names)
 
     params = checkpoint.params
     opt_state = (
@@ -210,8 +269,8 @@ def trainer(
             metric.reset_state()
 
         train_static = {
-            **static_values,
-            **({"is_training": True} if "is_training" in static_names else {}),
+            **train_values,
+            **({"is_training": True} if "is_training" in train_names else {}),
         }
         for step, batch in enumerate(train_loader):
             params, opt_state, loss, predictions = train_step(
@@ -257,8 +316,8 @@ def trainer(
             for metric in metrics:
                 metric.reset_state()
             eval_static = {
-                **static_values,
-                **({"is_training": False} if "is_training" in static_names else {}),
+                **val_values,
+                **({"is_training": False} if "is_training" in val_names else {}),
             }
             for batch in val_loader:
                 loss, predictions = eval_step(params, batch, **eval_static)
@@ -343,7 +402,7 @@ def trainer(
 
 
 def distributed_trainer(
-    loss_fn: Callable,
+    train_fn: Callable,
     optimizer,
     dataloaders: list[Iterable],
     checkpoint: Checkpoint,

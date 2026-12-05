@@ -36,8 +36,8 @@ def make_arrays(num_samples, seed):
     return x, y
 
 
-def make_loss_fn(model):
-    def loss_fn(params, batch, *, is_training=True):
+def make_train_fn(model):
+    def train_fn(params, batch, *, is_training=True):
         x, y = batch
         logits = model.forward(x, params=params)
         loss = jnp.mean(
@@ -45,13 +45,13 @@ def make_loss_fn(model):
         )
         return loss, {"predictions": logits}
 
-    return loss_fn
+    return train_fn
 
 
 def main():
     rng = jax.random.PRNGKey(42)
     model = transform(rng, input_shape=(1, 784))(MLP)
-    loss_fn = make_loss_fn(model)
+    train_fn = make_train_fn(model)
 
     optimizer = optax.adam(learning_rate=1e-3)
     initial_checkpoint = Checkpoint(
@@ -79,13 +79,13 @@ def main():
     ).to_jax()
 
     result = trainer(
-        loss_fn,
+        train_fn,
         optimizer,
         [train_loader, val_loader],
         checkpoint=initial_checkpoint,
         config=config,
         metrics=[Accuracy(name="accuracy")],
-        static_argnames=("is_training",),
+        train_static_argnames=("is_training",),
     )
 
     for row in result.extras["metrics_history"]:
@@ -106,7 +106,7 @@ if __name__ == "__main__":
 
 - `transform` returns a setup function; calling it with `MLP` returns a
   `Bucket`.
-- `make_loss_fn(model)` captures the model. The trainer JIT-compiles the loss,
+- `make_train_fn(model)` captures the model. The trainer JIT-compiles the loss,
   gradients, optimizer update, and parameter update in one training step.
 - The first loader has 50 batches per epoch; the second has 10. Both are
   re-iterable Grain-backed loaders. The training loader reshuffles each epoch.

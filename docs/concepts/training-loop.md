@@ -5,30 +5,36 @@ description: The exact behavior of the xhaiku trainer.
 
 # Training loop
 
-`trainer` is the high-level training loop. It accepts a single loss function
-that owns the model invocation, an optimizer, one or two dataloaders, an
-initial checkpoint, and optional metrics.
+`trainer` accepts a training function that owns the model invocation, an
+optimizer, one or two dataloaders, an initial checkpoint, and optional metrics.
+An optional validation function separates train-only behavior from evaluation.
 
 ## Signature
 
 ```python
 trainer(
-    loss_fn: Callable,
+    train_fn: Callable,
     optimizer,
     dataloaders: List[Iterable],
     checkpoint: Checkpoint,
     config: Optional[TrainConfig] = None,
     metrics: Optional[List[Metric]] = None,
-    static_argnames=("is_training",),
-    static_kwargs=None,
+    val_fn: Optional[Callable] = None,
+    train_static_argnames=("is_training",),
+    train_static_kwargs=None,
+    val_static_argnames=None,
+    val_static_kwargs=None,
 ) -> Checkpoint
 ```
 
 | Parameter | Contract |
 | --- | --- |
-| `loss_fn` | Callable `(params, batch, *, is_training=True) -> loss` or `(loss, auxiliary)`. It owns the model invocation. |
-| `static_argnames` | Names forwarded to `jax.jit` on the train and evaluation steps. Defaults to `("is_training",)`. |
-| `static_kwargs` | Additional static loss arguments and their values. |
+| `train_fn` | Callable `(params, batch, *, is_training=True) -> loss` or `(loss, auxiliary)`. It owns the model invocation. |
+| `val_fn` | Optional validation callable `(params, batch)`. When omitted, `train_fn` is reused for validation. |
+| `train_static_argnames` | Names forwarded to `jax.jit` on the training step. Defaults to `("is_training",)`. |
+| `train_static_kwargs` | Additional static training arguments and their values. |
+| `val_static_argnames` | Static names for the validation step. Defaults to `train_static_argnames`. |
+| `val_static_kwargs` | Static values for validation. Defaults to `train_static_kwargs`. |
 | `optimizer` | Object with `.init(params)` and `.update(grads, opt_state, params)`. |
 | `dataloaders` | `[train_loader, val_loader]`. The first is required; the second is optional. Each loader is an **iterable** of batches, not a function. The trainer iterates it once per epoch. |
 | `checkpoint` | Initial `Checkpoint`. Must contain `params`; `optimizer_state` is initialized from the optimizer if missing. |
@@ -56,8 +62,8 @@ if config is None:
 train_loader = dataloaders[0]
 val_loader = dataloaders[1] if len(dataloaders) > 1 else None
 
-train_step = jax.jit(train_step, static_argnames=static_argnames)
-eval_step = jax.jit(eval_step, static_argnames=static_argnames)
+train_step = jax.jit(train_step, static_argnames=train_static_argnames)
+eval_step = jax.jit(eval_step, static_argnames=val_static_argnames)
 
 params = checkpoint.params
 opt_state = checkpoint.optimizer_state or optimizer.init(params)
@@ -116,7 +122,7 @@ and the second as `y`. To use metrics, return predictions as auxiliary loss
 output:
 
 ```python
-def loss_fn(params, batch, *, is_training=True):
+def train_fn(params, batch, *, is_training=True):
     x, y = batch
     logits = model.forward(x, params=params)
     loss = compute_loss(logits, y)
@@ -137,29 +143,82 @@ By default, the trainer marks `is_training` static and supplies `True` during
 training and `False` during evaluation. Your loss can branch on it safely:
 
 ```python
-def loss_fn(params, batch, *, is_training=True):
+def train_fn(params, batch, *, is_training=True):
     if is_training:
         return training_loss(params, batch)
     return evaluation_loss(params, batch)
 ```
 
-Additional static values are passed using `static_argnames` and `static_kwargs`:
+Additional static values are passed using `train_static_argnames` and `train_static_kwargs`:
 
 ```python
 trainer(
-    loss_fn,
+    train_fn,
     optimizer,
     [train_loader, val_loader],
     checkpoint=initial_checkpoint,
-    static_argnames=("is_training", "use_remat"),
-    static_kwargs={"use_remat": True},
+    train_static_argnames=("is_training", "use_remat"),
+    train_static_kwargs={"use_remat": True},
 )
 ```
 
 Static arguments should have a small number of possible values; JAX compiles a
 separate specialization for each distinct static value. Use
-`static_argnames=None` when your loss accepts only `(params, batch)` and you
-want no static arguments.
+`train_static_argnames=None` when your training function accepts only
+`(params, batch)` and you want no static arguments.
+
+### Separate training and validation functions
+
+Use `val_fn` when training and evaluation have different behavior. This avoids
+leaking a training-only default into validation:
+
+```python
+def train_fn(params, batch):
+    x, y = batch
+    logits = model.forward(x, params=params, is_training=True)
+    loss = compute_loss(logits, y)
+    return loss, {"predictions": logits}
+
+
+def val_fn(params, batch):
+    x, y = batch
+    logits = model.forward(x, params=params, is_training=False)
+    loss = compute_loss(logits, y)
+    return loss, {"predictions": logits}
+
+
+result = trainer(
+    train_fn,
+    optimizer,
+    [train_loader, val_loader],
+    checkpoint=initial_checkpoint,
+    val_fn=val_fn,
+    train_static_argnames=None,
+    val_static_argnames=None,
+)
+```
+
+Static options can differ completely between the two functions:
+
+```python
+result = trainer(
+    train_fn,
+    optimizer,
+    [train_loader, val_loader],
+    checkpoint=initial_checkpoint,
+    val_fn=val_fn,
+    train_static_argnames=("is_training", "use_remat"),
+    train_static_kwargs={"use_remat": True},
+    val_static_argnames=("deterministic",),
+    val_static_kwargs={"deterministic": True},
+)
+```
+
+When `val_fn` is omitted, `train_fn` is used for both phases. Omitted
+validation static settings inherit the training settings, and the trainer still
+supplies `is_training=False` during validation when that argument is static.
+Explicitly set `val_static_argnames` or `val_static_kwargs` to override the
+inherited configuration.
 
 ## Optimizer contract
 

@@ -91,7 +91,7 @@ model = init_fn(SimpleNet)
 optimizer = optax.adam(learning_rate=1e-3)
 
 # Define the complete loss; the loss owns the model invocation.
-def loss_fn(params, batch, *, is_training=True):
+def train_fn(params, batch, *, is_training=True):
     x, y = batch
     logits = model.forward(x, params=params)
     loss = jnp.mean(
@@ -117,7 +117,7 @@ initial_checkpoint = Checkpoint(
 config = TrainConfig(num_epochs=3, checkpoint_dir="./checkpoints")
 
 result = trainer(
-    loss_fn,
+    train_fn,
     optimizer,
     [train_loader],
     checkpoint=initial_checkpoint,
@@ -352,14 +352,17 @@ High-level training loop that handles the complexity of training, allowing users
 
 ```python
 trainer(
-    loss_fn: Callable,
+    train_fn: Callable,
     optimizer,
     dataloaders: List[Iterable],
     checkpoint: Checkpoint,
     config: Optional[TrainConfig] = None,
     metrics: Optional[List[Metric]] = None,
-    static_argnames=("is_training",),
-    static_kwargs=None,
+    val_fn: Optional[Callable] = None,
+    train_static_argnames=("is_training",),
+    train_static_kwargs=None,
+    val_static_argnames=None,
+    val_static_kwargs=None,
 ) -> Checkpoint
 ```
 
@@ -367,14 +370,45 @@ trainer(
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `loss_fn` | `Callable` | Complete loss: `(params, batch, *, is_training=True) -> loss` or `(loss, predictions)` |
-| `static_argnames` | `Iterable[str]` | JIT-static loss arguments; defaults to `("is_training",)` |
-| `static_kwargs` | `Mapping` | Values for additional static loss arguments |
+| `train_fn` | `Callable` | Training function: `(params, batch, *, is_training=True) -> loss` or `(loss, predictions)` |
+| `val_fn` | `Callable or None` | Optional validation function; defaults to reusing `train_fn` |
+| `train_static_argnames` | `Iterable[str]` | JIT-static training arguments; defaults to `("is_training",)` |
+| `train_static_kwargs` | `Mapping` | Values for additional static training arguments |
+| `val_static_argnames` | `Iterable[str] or None` | Validation static arguments; defaults to training settings |
+| `val_static_kwargs` | `Mapping or None` | Validation static values; defaults to training settings |
 | `optimizer` | Optax optimizer | Optimizer instance with `.init()` and `.update()` methods |
 | `dataloaders` | `List[Iterable]` | `[train_loader, val_loader, ...]` - re-iterable batch containers, not loader functions |
 | `checkpoint` | `Checkpoint` | Initial checkpoint with params and optimizer state |
 | `config` | `TrainConfig` | Training configuration (epochs, logging, checkpoints) |
 | `metrics` | `List[Metric]` | Optional list of metrics to track during training |
+
+The training step compiles the model call, loss, gradients, and optimizer
+updates in one JIT. Validation uses a separate JIT. `val_fn=None` reuses
+`train_fn` for validation; supply a separate function when training and
+validation behavior differ:
+
+```python
+def val_fn(params, batch):
+    x, y = batch
+    logits = model.forward(x, params=params, is_training=False)
+    loss = compute_loss(logits, y)
+    return loss, {"predictions": logits}
+
+result = trainer(
+    train_fn,
+    optimizer,
+    [train_loader, val_loader],
+    checkpoint=initial_checkpoint,
+    val_fn=val_fn,
+    train_static_argnames=None,
+    val_static_argnames=None,
+)
+```
+
+Training and validation static options are independent. Omitted validation
+settings inherit the corresponding training settings. If `is_training` is
+listed in the relevant static names, it is automatically `True` for training
+and `False` for validation.
 
 **Returns:**
 
@@ -406,7 +440,7 @@ initial_checkpoint = Checkpoint(
 
 # Train
 result_checkpoint = trainer(
-    loss_fn,
+    train_fn,
     optimizer,
     [train_loader, val_loader],
     checkpoint=initial_checkpoint,
@@ -687,7 +721,7 @@ model = init_fn(MLP)
 optimizer = optax.adam(learning_rate=1e-3)
 
 # Define the complete loss; the loss owns the model invocation.
-def loss_fn(params, batch, *, is_training=True):
+def train_fn(params, batch, *, is_training=True):
     x, y = batch
     logits = model.forward(x, params=params)
     loss = jnp.mean(
@@ -730,7 +764,7 @@ initial_checkpoint = Checkpoint(
 
 # Train
 result_checkpoint = trainer(
-    loss_fn,
+    train_fn,
     optimizer,
     [train_loader, val_loader],
     checkpoint=initial_checkpoint,
@@ -788,7 +822,7 @@ config = TrainConfig(
 )
 
 result_checkpoint = trainer(
-    loss_fn,
+    train_fn,
     optimizer,
     [train_loader, val_loader],
     checkpoint=resumed_checkpoint,
@@ -848,7 +882,7 @@ custom_metrics = [
 ]
 
 result_checkpoint = trainer(
-    loss_fn,
+    train_fn,
     optimizer,
     [train_loader, val_loader],
     checkpoint=initial_checkpoint,

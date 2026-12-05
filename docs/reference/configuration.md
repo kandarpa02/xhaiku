@@ -91,22 +91,32 @@ interpreting the contents.
 ## Loss contract
 
 ```python
-def loss_fn(params, batch, *, is_training=True):
+def train_fn(params, batch, *, is_training=True):
     x, y = batch
     logits = model.forward(x, params=params)
     loss = compute_loss(logits, y)
     return loss, {"predictions": logits}
 ```
 
-The loss function owns the model invocation. The trainer JIT-compiles one
-training step including loss, gradients, and optimizer/parameter updates, plus
-a separate evaluation step. `is_training` is static by default: `True` for
-training and `False` for validation.
+The training and optional validation functions own their model invocations.
+The trainer JIT-compiles one training step including loss, gradients, and
+optimizer/parameter updates, plus a separate evaluation step.
+
+`val_fn=None` reuses `train_fn` for validation. When it is listed in the
+relevant static argument container, `is_training` is `True` for training and
+`False` for validation. Static configuration is independent:
+
+- `train_static_argnames` / `train_static_kwargs` configure training.
+- `val_static_argnames` / `val_static_kwargs` configure validation.
+- Omitted validation settings inherit the corresponding training settings.
 
 A scalar loss is sufficient when no metrics are requested. For metrics, return
 `(loss, predictions)` or `(loss, {"predictions": predictions})` to reuse the
-same forward pass. Additional static options use `static_argnames` and
-`static_kwargs`.
+same forward pass.
+
+Use separate functions when training and validation have different model
+behavior or static options. This prevents a training-only default such as
+`is_training=True` from leaking into evaluation.
 
 ## Optimizer contract
 

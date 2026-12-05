@@ -42,7 +42,7 @@ The leading `1` is a batch dimension.
 ## 3. Write the loss function
 
 ```python
-def loss_fn(params, batch, *, is_training=True):
+def train_fn(params, batch, *, is_training=True):
     x, y = batch
     logits = model.forward(x, params=params)
     loss = jnp.mean(
@@ -52,7 +52,7 @@ def loss_fn(params, batch, *, is_training=True):
 ```
 
 The loss function owns the model invocation. When using a `main()` function,
-create it with a factory such as `make_loss_fn(model)` so the model is captured
+create it with a factory such as `make_train_fn(model)` so the model is captured
 correctly. The trainer supplies `is_training=True` for its compiled training
 step and `False` for its compiled evaluation step. Returning auxiliary
 predictions lets metrics reuse the same forward pass.
@@ -136,7 +136,7 @@ Both interval values must be positive.
 
 ```python
 result = trainer(
-    loss_fn,
+    train_fn,
     optimizer,
     [train_loader, val_loader],
     checkpoint=initial_checkpoint,
@@ -145,9 +145,42 @@ result = trainer(
 )
 ```
 
-The trainer JIT-compiles `model.forward`, computes gradients with
-`jax.value_and_grad`, applies the optimizer updates, and evaluates validation
-after every training epoch.
+The trainer compiles one training step containing the model call, loss,
+gradients, and optimizer/parameter updates. Validation uses a separate compiled
+step and runs after every training epoch.
+
+### Use a separate validation function when needed
+
+If the training function has a training-only default, provide `val_fn` instead
+of relying on the same function for validation:
+
+```python
+def val_fn(params, batch):
+    x, y = batch
+    logits = model.forward(x, params=params, is_training=False)
+    loss = jnp.mean(
+        optax.softmax_cross_entropy_with_integer_labels(logits, y)
+    )
+    return loss, {"predictions": logits}
+
+
+result = trainer(
+    train_fn,
+    optimizer,
+    [train_loader, val_loader],
+    checkpoint=initial_checkpoint,
+    config=config,
+    metrics=[Accuracy(name="accuracy")],
+    val_fn=val_fn,
+    train_static_argnames=None,
+    val_static_argnames=None,
+)
+```
+
+When `val_fn` is omitted, `train_fn` is reused for validation. Use
+`train_static_argnames`/`train_static_kwargs` for training and
+`val_static_argnames`/`val_static_kwargs` for validation. Omitted validation
+settings inherit the training settings.
 
 ## 8. Inspect the history
 
@@ -171,7 +204,7 @@ Pass a single loader:
 
 ```python
 result = trainer(
-    loss_fn,
+    train_fn,
     optimizer,
     [train_loader],
     checkpoint=initial_checkpoint,

@@ -18,8 +18,8 @@ class MLP(hk.Module):
         return hk.Linear(2)(x)
 
 
-def make_loss(model, *, auxiliary=True):
-    def loss_fn(params, batch, *, is_training=True):
+def make_train(model, *, auxiliary=True):
+    def train_fn(params, batch, *, is_training=True):
         x, y = batch
         if is_training:
             logits = model.forward(x, params=params)
@@ -30,7 +30,7 @@ def make_loss(model, *, auxiliary=True):
             return loss, {"predictions": logits}
         return loss
 
-    return loss_fn
+    return train_fn
 
 
 def make_setup(num_samples=8):
@@ -50,7 +50,7 @@ def make_setup(num_samples=8):
 def test_single_loss_train_step_updates_params_and_optimizer_state():
     model, optimizer, checkpoint, train = make_setup()
     result = trainer(
-        make_loss(model),
+        make_train(model),
         optimizer,
         [train],
         checkpoint,
@@ -71,10 +71,10 @@ def test_single_loss_train_step_updates_params_and_optimizer_state():
 
 def test_compiled_train_step_matches_manual_optax_step():
     model, optimizer, checkpoint, train = make_setup()
-    loss_fn = make_loss(model, auxiliary=False)
+    train_fn = make_train(model, auxiliary=False)
 
     def scalar_loss(params, batch):
-        return loss_fn(params, batch, is_training=True)
+        return train_fn(params, batch, is_training=True)
 
     loss, gradients = jax.value_and_grad(scalar_loss)(
         checkpoint.params, train[0]
@@ -85,7 +85,7 @@ def test_compiled_train_step_matches_manual_optax_step():
     expected_params = optax.apply_updates(checkpoint.params, updates)
 
     result = trainer(
-        loss_fn,
+        train_fn,
         optimizer,
         [train],
         checkpoint,
@@ -111,7 +111,7 @@ def test_static_training_mode_and_auxiliary_metrics():
     model, optimizer, checkpoint, train = make_setup()
     modes = []
 
-    def loss_fn(params, batch, *, is_training=True):
+    def train_fn(params, batch, *, is_training=True):
         x, y = batch
         modes.append(is_training)
         logits = model.forward(x, params=params)
@@ -119,7 +119,7 @@ def test_static_training_mode_and_auxiliary_metrics():
         return loss, logits
 
     result = trainer(
-        loss_fn,
+        train_fn,
         optimizer,
         [train, train],
         checkpoint,
@@ -131,7 +131,7 @@ def test_static_training_mode_and_auxiliary_metrics():
     assert "val_accuracy" in result.extras["metrics_history"][0]
 
 
-def test_haiku_training_branch_static_argnames_regression():
+def test_haiku_training_branch_train_static_argnames_regression():
     """A Python training branch must be specialized, not traced as a boolean."""
     class TrainingAwareMLP(hk.Module):
         def __call__(self, x, *, is_training):
@@ -154,27 +154,27 @@ def test_haiku_training_branch_static_argnames_regression():
         lambda x, is_training: TrainingAwareMLP()(x, is_training=is_training)
     )
 
-    def loss_fn(params, batch, *, is_training=True):
+    def train_fn(params, batch, *, is_training=True):
         x, y = batch
         logits = transformed.apply(params, None, x, is_training)
         return jnp.mean(optax.softmax_cross_entropy_with_integer_labels(logits, y))
 
     result = trainer(
-        loss_fn,
+        train_fn,
         optimizer,
         [[(x, y)], [(x, y)]],
         Checkpoint(params=params, optimizer_state=optimizer.init(params)),
         config=TrainConfig(num_epochs=1),
-        static_argnames=("is_training",),
+        train_static_argnames=("is_training",),
     )
     assert result.epoch == 1
 
 
-def test_custom_static_kwargs():
+def test_custom_train_static_kwargs():
     model, optimizer, checkpoint, train = make_setup()
     calls = []
 
-    def loss_fn(params, batch, *, is_training=True, loss_scale=1.0, use_bias=True):
+    def train_fn(params, batch, *, is_training=True, loss_scale=1.0, use_bias=True):
         x, y = batch
         if not use_bias:
             raise AssertionError("Static boolean should remain concrete")
@@ -186,32 +186,159 @@ def test_custom_static_kwargs():
         return loss
 
     trainer(
-        loss_fn,
+        train_fn,
         optimizer,
         [train, train],
         checkpoint,
         config=TrainConfig(num_epochs=1),
-        static_argnames=("is_training", "loss_scale", "use_bias"),
-        static_kwargs={"loss_scale": 0.5, "use_bias": True},
+        train_static_argnames=("is_training", "loss_scale", "use_bias"),
+        train_static_kwargs={"loss_scale": 0.5, "use_bias": True},
     )
     assert calls == [(True, 0.5, True), (False, 0.5, True)]
 
 
-def test_static_argnames_can_be_disabled():
+def test_separate_val_fn_avoids_training_default_mode():
+    model, optimizer, checkpoint, train = make_setup()
+    calls = []
+
+    def train_fn(params, batch):
+        calls.append(("train", True))
+        x, y = batch
+        logits = model.forward(x, params=params)
+        return jnp.mean(optax.softmax_cross_entropy_with_integer_labels(logits, y))
+
+    def val_fn(params, batch):
+        calls.append(("val", False))
+        x, y = batch
+        logits = model.forward(x, params=params)
+        return jnp.mean(optax.softmax_cross_entropy_with_integer_labels(logits, y))
+
+    trainer(
+        train_fn,
+        optimizer,
+        [train, train],
+        checkpoint,
+        config=TrainConfig(num_epochs=1),
+        val_fn=val_fn,
+        train_static_argnames=None,
+        val_static_argnames=None,
+    )
+    assert calls == [("train", True), ("val", False)]
+
+
+def test_separate_train_and_val_static_configuration():
+    model, optimizer, checkpoint, train = make_setup()
+    calls = []
+
+    def train_fn(params, batch, *, use_remat=False):
+        calls.append(("train", use_remat))
+        x, y = batch
+        logits = model.forward(x, params=params)
+        return jnp.mean(optax.softmax_cross_entropy_with_integer_labels(logits, y))
+
+    def val_fn(params, batch, *, deterministic=False):
+        calls.append(("val", deterministic))
+        x, y = batch
+        logits = model.forward(x, params=params)
+        return jnp.mean(optax.softmax_cross_entropy_with_integer_labels(logits, y))
+
+    trainer(
+        train_fn,
+        optimizer,
+        [train, train],
+        checkpoint,
+        config=TrainConfig(num_epochs=1),
+        val_fn=val_fn,
+        train_static_argnames=("use_remat",),
+        train_static_kwargs={"use_remat": True},
+        val_static_argnames=("deterministic",),
+        val_static_kwargs={"deterministic": True},
+    )
+    assert calls == [("train", True), ("val", True)]
+
+
+def test_val_static_config_is_independent_of_train_fn_signature():
+    model, optimizer, checkpoint, train = make_setup()
+    calls = []
+
+    def train_fn(params, batch, *, is_training=True):
+        calls.append(("train", is_training))
+        x, y = batch
+        logits = model.forward(x, params=params)
+        return jnp.mean(optax.softmax_cross_entropy_with_integer_labels(logits, y))
+
+    def val_fn(params, batch):
+        calls.append(("val", False))
+        x, y = batch
+        logits = model.forward(x, params=params)
+        return jnp.mean(optax.softmax_cross_entropy_with_integer_labels(logits, y))
+
+    trainer(
+        train_fn,
+        optimizer,
+        [train, train],
+        checkpoint,
+        config=TrainConfig(num_epochs=1),
+        val_fn=val_fn,
+        train_static_argnames=("is_training",),
+        val_static_argnames=(),
+    )
+    assert calls == [("train", True), ("val", False)]
+
+
+def test_explicit_val_static_mode_overrides_shared_function():
+    model, optimizer, checkpoint, train = make_setup()
+    calls = []
+
+    def train_fn(params, batch, *, is_training=True, scale=1.0):
+        calls.append((is_training, scale))
+        x, y = batch
+        logits = model.forward(x, params=params)
+        return scale * jnp.mean(
+            optax.softmax_cross_entropy_with_integer_labels(logits, y)
+        )
+
+    trainer(
+        train_fn,
+        optimizer,
+        [train, train],
+        checkpoint,
+        config=TrainConfig(num_epochs=1),
+        train_static_argnames=("is_training", "scale"),
+        train_static_kwargs={"scale": 2.0},
+        val_static_argnames=("is_training",),
+        val_static_kwargs={},
+    )
+    assert calls == [(True, 2.0), (False, 1.0)]
+
+
+def test_val_fn_static_arguments_are_validated():
+    model, optimizer, checkpoint, train = make_setup()
+    with pytest.raises(ValueError, match="val_fn does not accept static arguments"):
+        trainer(
+            make_train(model),
+            optimizer,
+            [train, train],
+            checkpoint,
+            val_fn=lambda params, batch: jnp.array(0.0),
+        )
+
+
+def test_train_static_argnames_can_be_disabled():
     model, optimizer, checkpoint, train = make_setup()
 
-    def loss_fn(params, batch):
+    def train_fn(params, batch):
         x, y = batch
         logits = model.forward(x, params=params)
         return jnp.mean(optax.softmax_cross_entropy_with_integer_labels(logits, y))
 
     result = trainer(
-        loss_fn,
+        train_fn,
         optimizer,
         [train],
         checkpoint,
         config=TrainConfig(num_epochs=1),
-        static_argnames=None,
+        train_static_argnames=None,
     )
     assert result.epoch == 1
 
@@ -220,7 +347,7 @@ def test_metrics_use_auxiliary_predictions_without_model_apply():
     model, optimizer, checkpoint, train = make_setup()
     calls = []
 
-    def loss_fn(params, batch):
+    def train_fn(params, batch):
         x, y = batch
         calls.append(1)
         logits = model.forward(x, params=params)
@@ -228,22 +355,22 @@ def test_metrics_use_auxiliary_predictions_without_model_apply():
         return loss, {"predictions": logits}
 
     trainer(
-        loss_fn,
+        train_fn,
         optimizer,
         [train, train],
         checkpoint,
         config=TrainConfig(num_epochs=1),
         metrics=[Accuracy()],
-        static_argnames=None,
+        train_static_argnames=None,
     )
     assert len(calls) == 2
 
 
 def test_metrics_require_predictions():
     model, optimizer, checkpoint, train = make_setup()
-    with pytest.raises(ValueError, match="Metrics require loss_fn"):
+    with pytest.raises(ValueError, match="Metrics require train_fn"):
         trainer(
-            make_loss(model, auxiliary=False),
+            make_train(model, auxiliary=False),
             optimizer,
             [train],
             checkpoint,
@@ -255,7 +382,7 @@ def test_metrics_require_predictions():
 def test_checkpoint_save_and_load_resume(tmp_path):
     model, optimizer, checkpoint, train = make_setup()
     result = trainer(
-        make_loss(model),
+        make_train(model),
         optimizer,
         [train],
         checkpoint,
@@ -270,7 +397,7 @@ def test_checkpoint_save_and_load_resume(tmp_path):
     assert restored.optimizer_state is not None
 
     resumed = trainer(
-        make_loss(model),
+        make_train(model),
         optimizer,
         [train],
         restored,
@@ -284,10 +411,10 @@ def test_checkpoint_resume_and_optimizer_state():
     model, optimizer, checkpoint, train = make_setup()
     config = TrainConfig(num_epochs=1, log_interval=1)
     first = trainer(
-        make_loss(model), optimizer, [train], checkpoint, config=config
+        make_train(model), optimizer, [train], checkpoint, config=config
     )
     resumed = trainer(
-        make_loss(model),
+        make_train(model),
         optimizer,
         [train],
         first,
@@ -318,14 +445,14 @@ def test_scalar_and_named_loss_output():
         checkpoint,
         config=TrainConfig(num_epochs=1),
         metrics=[Accuracy()],
-        static_argnames=(),
+        train_static_argnames=(),
     )
     assert result.extras["metrics_history"][0]["val_accuracy"] >= 0
 
 
 def test_trainer_validation_errors():
     model, optimizer, checkpoint, train = make_setup()
-    loss = make_loss(model)
+    loss = make_train(model)
     with pytest.raises(ValueError, match="At least one"):
         trainer(loss, optimizer, [], checkpoint)
     with pytest.raises(ValueError, match="checkpoint"):
@@ -341,13 +468,13 @@ def test_trainer_validation_errors():
             [train],
             checkpoint,
         )
-    with pytest.raises(ValueError, match="absent from static_argnames"):
+    with pytest.raises(ValueError, match="absent from train_static_argnames"):
         trainer(
             loss,
             optimizer,
             [train],
             checkpoint,
-            static_kwargs={"unknown": 1},
+            train_static_kwargs={"unknown": 1},
         )
     with pytest.raises(ValueError, match="cannot be overridden"):
         trainer(
@@ -355,7 +482,7 @@ def test_trainer_validation_errors():
             optimizer,
             [train],
             checkpoint,
-            static_kwargs={"is_training": True},
+            train_static_kwargs={"is_training": True},
         )
     with pytest.raises(ValueError, match="remain traced"):
         trainer(
@@ -363,5 +490,5 @@ def test_trainer_validation_errors():
             optimizer,
             [train],
             checkpoint,
-            static_argnames=("params",),
+            train_static_argnames=("params",),
         )

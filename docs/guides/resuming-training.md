@@ -42,7 +42,7 @@ With `restored.epoch == 3`, the trainer runs epochs 4 through 10.
 
 ```python
 result = trainer(
-    loss_fn,
+    train_fn,
     optimizer,
     [train_loader, val_loader],
     checkpoint=restored,
@@ -90,8 +90,8 @@ def make_arrays(num_samples, seed):
     return x, y
 
 
-def make_loss_fn(model):
-    def loss_fn(params, batch, *, is_training=True):
+def make_train_fn(model):
+    def train_fn(params, batch, *, is_training=True):
         x, y = batch
         logits = model.forward(x, params=params)
         loss = jnp.mean(
@@ -99,12 +99,12 @@ def make_loss_fn(model):
         )
         return loss, {"predictions": logits}
 
-    return loss_fn
+    return train_fn
 
 
 rng = jax.random.PRNGKey(42)
 model = transform(rng, input_shape=(1, 784))(MLP)
-loss_fn = make_loss_fn(model)
+train_fn = make_train_fn(model)
 optimizer = optax.adam(1e-3)
 
 restored = Checkpoint.load("./checkpoints/epoch_0003.zip")
@@ -129,7 +129,7 @@ val_loader = NumpyDataLoader(
 ).to_jax()
 
 result = trainer(
-    loss_fn,
+    train_fn,
     optimizer,
     [train_loader, val_loader],
     checkpoint=restored,

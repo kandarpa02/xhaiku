@@ -56,7 +56,7 @@ def make_arrays(num_samples, seed):
     return x, y
 
 
-def loss_fn(params, batch, *, is_training=True):
+def train_fn(params, batch, *, is_training=True):
     x, y = batch
     # Static training mode is specialized by the compiled train/eval steps.
     logits = model.forward(x, params=params)
@@ -100,13 +100,13 @@ val_loader = NumpyDataLoader(
 ).to_jax()
 
 result = trainer(
-    loss_fn,
+    train_fn,
     optimizer,
     [train_loader, val_loader],
     checkpoint=initial_checkpoint,
     config=config,
     metrics=[Accuracy(name="accuracy")],
-    static_argnames=("is_training",),
+    train_static_argnames=("is_training",),
 )
 
 # 5. Inspect the history stored in the returned checkpoint.
@@ -125,9 +125,10 @@ for row in result.extras["metrics_history"]:
 2. Calling that setup function with `MLP` creates a `Bucket` containing
    initialized `params` and a `forward` function.
 3. `Checkpoint` holds the parameters and the optimizer state.
-4. `trainer` iterates the training loader, computes gradients with
-   `jax.value_and_grad`, applies the optimizer updates, and iterates the
-   validation loader after each epoch.
+4. `trainer` runs `train_fn` in one compiled step that computes gradients and
+   applies optimizer updates. Validation reuses `train_fn` by default with
+   static `is_training=False`; pass `val_fn` when validation needs different
+   behavior or static options.
 5. Because `checkpoint_dir` is set, a checkpoint is written after each epoch.
 6. The returned checkpoint contains the final parameters, optimizer state, and
    a `metrics_history` list under `extras`.

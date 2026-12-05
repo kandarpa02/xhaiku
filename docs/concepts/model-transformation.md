@@ -92,7 +92,7 @@ Modules that use random operations, such as dropout, need an RNG key. Because
 your loss function owns the model invocation, supply and manage keys there:
 
 ```python
-def loss_fn(params, batch, *, is_training=True):
+def train_fn(params, batch, *, is_training=True):
     x, y = batch
     key = jax.random.fold_in(jax.random.PRNGKey(0), x.shape[0])
     logits = model.forward(x, params=params, rng_key=key)
@@ -101,7 +101,7 @@ def loss_fn(params, batch, *, is_training=True):
 
 For serious stochastic training, manage the key explicitly and update it
 between steps rather than reusing a constant key. A Python branch such as
-`if is_training:` must be listed in the trainer's `static_argnames`, which is
+`if is_training:` must be listed in the trainer's `train_static_argnames`, which is
 the default for `is_training`.
 
 ## Example

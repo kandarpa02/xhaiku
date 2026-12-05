@@ -99,7 +99,7 @@ Provide a second loader:
 
 ```python
 trainer(
-    loss_fn,
+    train_fn,
     optimizer,
     dataloaders=[train_loader, val_loader],
     checkpoint=initial_checkpoint,
@@ -108,6 +108,37 @@ trainer(
 
 The trainer treats the first loader as training and the second as validation.
 Only two loaders are used; additional entries are ignored.
+
+## Validation uses training-only behavior
+
+By default, `val_fn=None` reuses `train_fn` for validation. If your training
+function has a training-only default such as `is_training=True`, provide a
+separate validation function:
+
+```python
+def val_fn(params, batch):
+    x, y = batch
+    logits = model.forward(x, params=params, is_training=False)
+    loss = compute_loss(logits, y)
+    return loss, {"predictions": logits}
+
+
+result = trainer(
+    train_fn,
+    optimizer,
+    [train_loader, val_loader],
+    checkpoint=initial_checkpoint,
+    val_fn=val_fn,
+    train_static_argnames=None,
+    val_static_argnames=None,
+)
+```
+
+For static JIT options, training and validation have separate settings:
+`train_static_argnames`/`train_static_kwargs` and
+`val_static_argnames`/`val_static_kwargs`. Omitted validation settings inherit
+the training settings. Set validation settings explicitly to prevent
+training-only static options from being inherited.
 
 ## `TypeError: 'function' object is not iterable`
 
@@ -192,24 +223,24 @@ static argument names (the default) and accept it as a keyword argument in your
 loss:
 
 ```python
-def loss_fn(params, batch, *, is_training=True):
+def train_fn(params, batch, *, is_training=True):
     if is_training:
         return training_loss(params, batch)
     return evaluation_loss(params, batch)
 
 
 trainer(
-    loss_fn,
+    train_fn,
     optimizer,
     [train_loader, val_loader],
     checkpoint=initial_checkpoint,
-    static_argnames=("is_training",),
+    train_static_argnames=("is_training",),
 )
 ```
 
 The trainer supplies `True` for its compiled training step and `False` for its
 compiled evaluation step. If you use additional static loss options, list them
-in `static_argnames` and provide their values through `static_kwargs`.
+in `train_static_argnames` and provide their values through `train_static_kwargs`.
 
 ## Metrics require auxiliary predictions
 
@@ -232,7 +263,7 @@ modules but not for modules that require randomness. Your loss function owns
 the model invocation, so supply and manage keys there:
 
 ```python
-def loss_fn(params, batch, *, is_training=True):
+def train_fn(params, batch, *, is_training=True):
     x, y = batch
     key = jax.random.fold_in(jax.random.PRNGKey(0), x.shape[0])
     logits = model.forward(x, params=params, rng_key=key)

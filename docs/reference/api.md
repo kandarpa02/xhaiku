@@ -87,14 +87,17 @@ deterministic modules and provide a key for modules that use randomness.
 
 ```python
 trainer(
-    loss_fn: Callable,
+    train_fn: Callable,
     optimizer,
     dataloaders: List[Iterable],
     checkpoint: Checkpoint,
     config: Optional[TrainConfig] = None,
     metrics: Optional[List[Metric]] = None,
-    static_argnames=("is_training",),
-    static_kwargs=None,
+    val_fn: Optional[Callable] = None,
+    train_static_argnames=("is_training",),
+    train_static_kwargs=None,
+    val_static_argnames=None,
+    val_static_kwargs=None,
 ) -> Checkpoint
 ```
 
@@ -102,9 +105,12 @@ High-level training loop.
 
 | Parameter | Contract |
 | --- | --- |
-| `loss_fn` | Callable `(params, batch, *, is_training=True)`. Owns the model invocation; returns a scalar loss or `(loss, auxiliary predictions)`. |
-| `static_argnames` | Argument names forwarded to `jax.jit` on train/eval steps. Defaults to `("is_training",)`. |
-| `static_kwargs` | Additional static loss argument values. |
+| `train_fn` | Callable `(params, batch, *, is_training=True)`. Owns the model invocation; returns a scalar loss or `(loss, auxiliary predictions)`. |
+| `val_fn` | Optional callable `(params, batch)` for validation. Defaults to reusing `train_fn`. |
+| `train_static_argnames` | Argument names forwarded to `jax.jit` on the training step. Defaults to `("is_training",)`. |
+| `train_static_kwargs` | Additional static training argument values. |
+| `val_static_argnames` | Argument names for the validation JIT step. Defaults to `train_static_argnames`. |
+| `val_static_kwargs` | Static validation argument values. Defaults to `train_static_kwargs`. |
 | `optimizer` | Object with `.init(params)` and `.update(grads, opt_state, params)`. |
 | `dataloaders` | `[train_loader, val_loader]`. First is required; second is optional. Each is an iterable of batches that the trainer iterates once per epoch. |
 | `checkpoint` | Initial `Checkpoint`; must not be `None`. |
@@ -342,7 +348,7 @@ elements, not over batch items.
 
 ```python
 distributed_trainer(
-    loss_fn,
+    train_fn,
     optimizer,
     dataloaders,
     checkpoint,

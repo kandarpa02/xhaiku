@@ -291,7 +291,7 @@ def test_loader_with_trainer():
         def __call__(self, x):
             return hk.Linear(2)(x)
 
-    def loss_fn(params, batch, *, is_training=True):
+    def train_fn(params, batch, *, is_training=True):
         x, y = batch
         logits = model.forward(x, params=params)
         loss = jnp.mean(optax.softmax_cross_entropy_with_integer_labels(logits, y))
@@ -306,7 +306,7 @@ def test_loader_with_trainer():
     optimizer = optax.adam(1e-3)
 
     result = trainer(
-        loss_fn,
+        train_fn,
         optimizer,
         [train, val],
         checkpoint=Checkpoint(

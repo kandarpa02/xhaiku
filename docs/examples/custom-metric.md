@@ -72,8 +72,8 @@ def make_arrays(num_samples, seed):
     return x, y
 
 
-def make_loss_fn(model):
-    def loss_fn(params, batch, *, is_training=True):
+def make_train_fn(model):
+    def train_fn(params, batch, *, is_training=True):
         x, y = batch
         probabilities = model.forward(x, params=params)
         y = y.reshape(-1, 1)
@@ -83,13 +83,13 @@ def make_loss_fn(model):
         )
         return loss, {"predictions": probabilities}
 
-    return loss_fn
+    return train_fn
 
 
 def main():
     rng = jax.random.PRNGKey(0)
     model = transform(rng, input_shape=(1, 32))(BinaryMLP)
-    loss_fn = make_loss_fn(model)
+    train_fn = make_train_fn(model)
 
     optimizer = optax.adam(1e-3)
     initial_checkpoint = Checkpoint(
@@ -115,7 +115,7 @@ def main():
     ).to_jax()
 
     result = trainer(
-        loss_fn,
+        train_fn,
         optimizer,
         [train_loader, val_loader],
         checkpoint=initial_checkpoint,

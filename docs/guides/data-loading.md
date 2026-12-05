@@ -120,7 +120,7 @@ is unchanged:
 
 ```python
 result = trainer(
-    loss_fn,
+    train_fn,
     optimizer,
     [train_loader, val_loader],
     checkpoint=initial_checkpoint,

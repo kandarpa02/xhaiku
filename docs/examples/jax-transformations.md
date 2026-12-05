@@ -86,13 +86,13 @@ print(jax.tree_util.tree_structure(grads))
 ```python
 @jax.jit
 def evaluate(params, x, y):
-    def loss_fn(p):
+    def train_fn(p):
         logits = model.forward(x, params=p)
         return jnp.mean(
             jax.nn.log_softmax(logits)[jnp.arange(y.shape[0]), y] * -1
         )
 
-    return loss_fn(params), jax.grad(loss_fn)(params)
+    return train_fn(params), jax.grad(train_fn)(params)
 
 
 loss, grads = evaluate(model.params, x, y)

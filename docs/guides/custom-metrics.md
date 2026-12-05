@@ -72,7 +72,7 @@ class F1Score(Metric):
 from xhaiku.training_tools import Accuracy, trainer
 
 result = trainer(
-    loss_fn,
+    train_fn,
     optimizer,
     [train_loader, val_loader],
     checkpoint=initial_checkpoint,
@@ -108,13 +108,14 @@ f1 = F1Score()(predictions, targets)
 
 ## Caveats
 
-Metrics are updated with auxiliary predictions returned by `loss_fn`, not with
-probabilities or labels unless your loss returns them. For example, `Accuracy`
-applies `argmax` to logits automatically, while a custom metric may need to do
-so explicitly. Return predictions from the same forward pass:
+Metrics are updated with auxiliary predictions returned by `train_fn` or
+`val_fn`, not with probabilities or labels unless your function returns them.
+For example, `Accuracy` applies `argmax` to logits automatically, while a custom
+metric may need to do so explicitly. Return predictions from the same forward
+pass:
 
 ```python
-def loss_fn(params, batch, *, is_training=True):
+def train_fn(params, batch, *, is_training=True):
     x, y = batch
     logits = model.forward(x, params=params)
     loss = compute_loss(logits, y)
