@@ -25,8 +25,9 @@ class Checkpoint:
         extras: Additional application-specific state to persist.
         metadata: Descriptive metadata associated with the checkpoint.
 
-    Checkpoints are saved as ``epoch_XXXX.zip`` files containing a serialized
-    checkpoint state. They can later be restored with :meth:`load`.
+    Checkpoints are saved as ``epoch_XXXX.zip`` files by default, or
+    ``step_XXXXXXXX.zip`` files when ``prefix='step'`` is supplied to
+    :meth:`save`. They can later be restored with :meth:`load`.
 
     Example:
         >>> checkpoint = Checkpoint(
@@ -36,7 +37,8 @@ class Checkpoint:
         ...     epoch=10,
         ... )
         >>> path = checkpoint.save("checkpoints")
-        >>> restored = Checkpoint.load(path)
+        >>> step_path = checkpoint.save("checkpoints", prefix="step")
+        >>> restored = Checkpoint.load(step_path)
     """
     params: PyTree
     optimizer_state: PyTree | None = None
@@ -79,11 +81,22 @@ class Checkpoint:
     def to_dict(self):
         return asdict(self)
 
-    def save(self, directory):
+    def save(self, directory, *, prefix="epoch"):
+        """Save the checkpoint and return its path.
+
+        The default filename remains ``epoch_XXXX.zip``. Use ``prefix='step'``
+        for a global-step filename such as ``step_00001000.zip``.
+        """
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
+        if prefix == "epoch":
+            filename = f"epoch_{self.epoch:04d}.zip"
+        elif prefix == "step":
+            filename = f"step_{self.step:08d}.zip"
+        else:
+            raise ValueError("prefix must be either 'epoch' or 'step'.")
 
-        path = directory / f"epoch_{self.epoch:04d}.zip"
+        path = directory / filename
 
         data = pickle.dumps(self.to_dict())
 

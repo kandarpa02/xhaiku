@@ -62,7 +62,7 @@ def main():
     config = TrainConfig(
         num_epochs=5,
         log_interval=10,
-        checkpoint_interval=1,
+        save_strategy={"epoch": 1},
         checkpoint_dir="./checkpoints",
     )
 

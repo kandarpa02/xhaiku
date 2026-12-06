@@ -35,22 +35,87 @@ print(path)
 
 `save` creates the directory if needed and returns a `pathlib.Path`.
 
-The filename uses the checkpoint's epoch:
+By default, the filename uses the checkpoint's epoch:
 
 ```text
 epoch_0000.zip
 epoch_0001.zip
-epoch_0002.zip
+step_00000002.zip
 ```
 
 Saving the same epoch again overwrites the existing archive.
+
+For a global-step filename, use `prefix="step"`:
+
+```python
+path = checkpoint.save("./checkpoints", prefix="step")
+# step_00001000.zip when checkpoint.step == 1000
+```
+
+The trainer uses step-based filenames for scheduled saves so multiple
+checkpoints within one epoch do not overwrite each other.
+
+## Scheduled trainer checkpoints
+
+Configure saving with `TrainConfig.save_strategy`. The default is
+`{"epoch": 1}`:
+
+```python
+from xhaiku.training_tools import TrainConfig
+
+config = TrainConfig(
+    num_epochs=100,
+    checkpoint_dir="./checkpoints",
+    save_strategy={"epoch": 1},
+)
+```
+
+For long runs, save every 1000 **global training steps**:
+
+```python
+config = TrainConfig(
+    num_epochs=100,
+    checkpoint_dir="./checkpoints",
+    save_strategy={"step": 1000},
+)
+```
+
+Combine independent schedules to save every 1000 steps **and** at the end of
+every epoch:
+
+```python
+config = TrainConfig(
+    num_epochs=100,
+    checkpoint_dir="./checkpoints",
+    save_strategy={"step": 1000, "epoch": 1},
+)
+```
+
+The step trigger uses `checkpoint.step`, not the step within the current epoch.
+For example, it saves after global steps 1000, 2000, 3000, and so on. A
+mid-epoch step save contains the latest training loss and `val_loss=None`.
+Epoch saves happen after training and validation and include the current
+validation loss. If both conditions coincide at the same global step, only one
+final archive remains, with the epoch-boundary metadata.
+
+Use `save_strategy={}` to disable scheduled saves. `checkpoint_dir=None` also
+disables disk writes regardless of strategy. Scheduled trainer checkpoints use
+`step_XXXXXXXX.zip` filenames to avoid collisions.
+
+!!! note "Mid-epoch resume behavior"
+
+    A step-triggered save stores the current epoch index and global step. When
+    it is loaded, the trainer resumes that epoch from its beginning; it does
+    not skip batches already completed within that epoch. Epoch-boundary saves
+    resume from the next epoch. Exact mid-epoch dataloader position is not
+    currently checkpointed.
 
 ## Load
 
 ```python
 from xhaiku.training_tools import Checkpoint
 
-restored = Checkpoint.load("./checkpoints/epoch_0002.zip")
+restored = Checkpoint.load("./checkpoints/step_00000002.zip")
 print(restored.epoch)
 print(restored.step)
 print(restored.extras)
@@ -92,7 +157,7 @@ A checkpoint is a ZIP file with a single `checkpoint.bin` entry:
 ```python
 import zipfile
 
-with zipfile.ZipFile("./checkpoints/epoch_0002.zip") as archive:
+with zipfile.ZipFile("./checkpoints/step_00000002.zip") as archive:
     print(archive.namelist())
     payload = archive.read("checkpoint.bin")
 ```
@@ -131,7 +196,7 @@ The returned checkpoint contains:
 - `scheduler_state` copied from the input checkpoint
 - `step`: total training steps
 - `epoch`: `config.num_epochs`
-- `extras["config"]`: `num_epochs` and `log_interval`
+- `extras["config"]`: `num_epochs`, `log_interval`, and `save_strategy`
 - `extras["metrics_history"]`: one record per epoch
 - `metadata["timestamp"]`
 - `metadata["training_completed"] = True`

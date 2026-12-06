@@ -5,7 +5,7 @@ description: Continue training from a saved xhaiku checkpoint.
 
 # Resuming training
 
-This example assumes `./checkpoints/epoch_0003.zip` already exists. It loads
+This example assumes `./checkpoints/step_00000003.zip` already exists. It loads
 the checkpoint and continues through epoch 10. Use the same architecture and
 parameter structure as the saved checkpoint; the example matches the
 [Basic MLP](basic-mlp.md) model.
@@ -56,13 +56,13 @@ def main():
     train_fn = make_train_fn(model)
     optimizer = optax.adam(1e-3)
 
-    restored = Checkpoint.load("./checkpoints/epoch_0003.zip")
+    restored = Checkpoint.load("./checkpoints/step_00000003.zip")
     print(f"Resuming at epoch {restored.epoch}, step {restored.step}")
 
     config = TrainConfig(
         num_epochs=10,
         log_interval=10,
-        checkpoint_interval=1,
+        save_strategy={"epoch": 1},
         checkpoint_dir="./checkpoints",
     )
 

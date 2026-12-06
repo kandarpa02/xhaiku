@@ -118,7 +118,7 @@ If `optimizer_state` is omitted, the trainer initializes it with
 config = TrainConfig(
     num_epochs=5,
     log_interval=10,
-    checkpoint_interval=1,
+    save_strategy={"epoch": 1},
     checkpoint_dir="./checkpoints",
 )
 ```
@@ -127,8 +127,8 @@ config = TrainConfig(
 | --- | --- |
 | `num_epochs` | Total target epoch count. |
 | `log_interval` | Print a step log every N training batches when positive. `None` disables step logs. |
-| `checkpoint_interval` | Save every N epochs. Only used when `checkpoint_dir` is set. Must be positive. |
-| `checkpoint_dir` | Directory for `epoch_XXXX.zip` files. |
+| `save_strategy` | Save every N epochs and/or N global steps. Default: `{"epoch": 1}`. |
+| `checkpoint_dir` | Directory for `step_XXXXXXXX.zip` checkpoint files. |
 | `show_progress` | Display a tqdm progress bar per epoch. |
 
 ## 7. Train

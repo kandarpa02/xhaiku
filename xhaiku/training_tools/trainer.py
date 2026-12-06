@@ -20,9 +20,9 @@ class TrainConfig:
 
     num_epochs: int = 10
     log_interval: int | None = None
-    checkpoint_interval: int = 1
     checkpoint_dir: str | None = None
     show_progress: bool = True
+    save_strategy: dict[str, int] | None = None
 
 
 def _split_loss_output(output: Any) -> tuple[Any, Any]:
@@ -73,6 +73,29 @@ def _check_batch_count(loader: Iterable, name: str) -> None:
         # Generic iterables do not have to expose their length. The epoch
         # summary below still reports an empty epoch instead of NaN.
         pass
+
+
+def _normalize_save_strategy(
+    strategy: Mapping[str, int] | None,
+) -> tuple[int | None, int | None]:
+    """Return independent epoch and global-step save intervals."""
+    if strategy is None:
+        strategy = {"epoch": 1}
+    if not isinstance(strategy, Mapping):
+        raise TypeError("save_strategy must be a mapping with 'epoch' and/or 'step'.")
+    unknown = set(strategy) - {"epoch", "step"}
+    if unknown:
+        raise ValueError(f"Unknown save_strategy keys: {sorted(unknown)!r}.")
+    intervals = {}
+    for name in ("epoch", "step"):
+        value = strategy.get(name)
+        if value is None:
+            intervals[name] = None
+            continue
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ValueError(f"save_strategy[{name!r}] must be a positive integer.")
+        intervals[name] = value
+    return intervals["epoch"], intervals["step"]
 
 
 def _mean(values: list[float]) -> float:
@@ -195,8 +218,12 @@ def trainer(
         raise ValueError("num_epochs must be non-negative.")
     if config.log_interval is not None and config.log_interval <= 0:
         raise ValueError("log_interval must be None or a positive integer.")
-    if config.checkpoint_interval <= 0:
-        raise ValueError("checkpoint_interval must be a positive integer.")
+    epoch_interval, step_interval = _normalize_save_strategy(config.save_strategy)
+    normalized_strategy = {
+        name: interval
+        for name, interval in (("epoch", epoch_interval), ("step", step_interval))
+        if interval is not None
+    }
     if not isinstance(config.show_progress, bool):
         raise TypeError("show_progress must be a boolean.")
 
@@ -266,6 +293,40 @@ def trainer(
         print(f"Tracking Metrics: {', '.join(metric.name for metric in metrics)}")
     print("=" * 80)
 
+    last_saved_step: int | None = None
+
+    def save_checkpoint(
+        epoch_number: int,
+        train_loss: float | None = None,
+        val_loss: float | None = None,
+    ) -> None:
+        if config.checkpoint_dir is None:
+            return
+        result_checkpoint = Checkpoint(
+            params=params,
+            optimizer_state=opt_state,
+            step=global_step,
+            epoch=epoch_number,
+            scheduler_state=checkpoint.scheduler_state,
+            extras={
+                "config": {
+                    "num_epochs": config.num_epochs,
+                    "log_interval": config.log_interval,
+                    "save_strategy": normalized_strategy,
+                },
+                "metrics_history": metrics_history,
+            },
+            metadata={
+                "timestamp": datetime.now().isoformat(),
+                "train_loss": train_loss,
+                "val_loss": val_loss,
+            },
+        )
+        path = result_checkpoint.save(config.checkpoint_dir, prefix="step")
+        print(f"✓ Checkpoint saved: {path}")
+        nonlocal last_saved_step
+        last_saved_step = global_step
+
     for epoch in range(checkpoint.epoch, config.num_epochs):
         epoch_start = time.time()
         train_losses: list[float] = []
@@ -299,6 +360,12 @@ def trainer(
                 train_losses.append(float(loss))
                 _update_metrics(metrics, predictions, batch)
                 global_step += 1
+                if (
+                    step_interval is not None
+                    and global_step % step_interval == 0
+                    and global_step != last_saved_step
+                ):
+                    save_checkpoint(epoch, train_loss=train_losses[-1])
 
                 if config.log_interval is not None and (
                     step + 1
@@ -387,31 +454,15 @@ def trainer(
             f"({datetime.now().strftime('%H:%M:%S')})"
         )
 
-        if (
-            config.checkpoint_dir is not None
-            and (epoch + 1) % config.checkpoint_interval == 0
-        ):
-            result_checkpoint = Checkpoint(
-                params=params,
-                optimizer_state=opt_state,
-                step=global_step,
-                epoch=epoch + 1,
-                scheduler_state=checkpoint.scheduler_state,
-                extras={
-                    "config": {
-                        "num_epochs": config.num_epochs,
-                        "log_interval": config.log_interval,
-                    },
-                    "metrics_history": metrics_history,
-                },
-                metadata={
-                    "timestamp": datetime.now().isoformat(),
-                    "train_loss": average_train_loss,
-                    "val_loss": val_loss,
-                },
+        if epoch_interval is not None and (epoch + 1) % epoch_interval == 0:
+            # An epoch-boundary save includes validation results. If a step
+            # trigger already fired at this global step, writing the same path
+            # once with richer epoch metadata is preferable to a duplicate log.
+            save_checkpoint(
+                epoch + 1,
+                train_loss=average_train_loss,
+                val_loss=val_loss,
             )
-            path = result_checkpoint.save(config.checkpoint_dir)
-            print(f"✓ Checkpoint saved: {path}")
         print("-" * 80)
 
     print("=" * 80)
@@ -428,6 +479,7 @@ def trainer(
             "config": {
                 "num_epochs": config.num_epochs,
                 "log_interval": config.log_interval,
+                "save_strategy": normalized_strategy,
             },
             "metrics_history": metrics_history,
         },

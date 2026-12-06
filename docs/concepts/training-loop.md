@@ -90,8 +90,8 @@ for epoch in range(checkpoint.epoch, config.num_epochs):
         record validation metrics
 
     append the epoch record to metrics_history
-    if checkpoint_dir is set and epoch + 1 is divisible by checkpoint_interval:
-        save a checkpoint
+    if the step or epoch save strategy triggers:
+        save a step-named checkpoint
 
 return final checkpoint
 ```
@@ -275,8 +275,8 @@ training epoch. The bar shows completed batches, loss, and metrics when
 available. Unknown-length loaders show a batch counter instead of a percentage.
 Use `show_progress=False` to disable rendering in scripts, tests, or CI.
 
-`log_interval` must be `None` or a positive integer, and
-`checkpoint_interval` must be a positive integer.
+`log_interval` must be `None` or a positive integer. `save_strategy` accepts
+positive epoch and/or global-step intervals.
 
 ## What the trainer does not do
 

@@ -81,7 +81,7 @@ initial_checkpoint = Checkpoint(
 config = TrainConfig(
     num_epochs=3,
     log_interval=5,
-    checkpoint_interval=1,
+    save_strategy={"epoch": 1},
     checkpoint_dir="./checkpoints",
 )
 

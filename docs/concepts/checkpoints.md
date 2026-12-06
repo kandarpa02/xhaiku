@@ -47,18 +47,22 @@ Returns a dictionary representation using `dataclasses.asdict`.
 state = checkpoint.to_dict()
 ```
 
-### `save(directory)`
+### `save(directory, *, prefix="epoch")`
 
 Writes a compressed zip archive and returns the path:
 
 ```python
 path = checkpoint.save("./checkpoints")
 # Path("./checkpoints/epoch_0005.zip") when checkpoint.epoch == 5
+
+step_path = checkpoint.save("./checkpoints", prefix="step")
+# Path("./checkpoints/step_00001000.zip") when checkpoint.step == 1000
 ```
 
-The directory is created if it does not exist. The filename is always
-`epoch_XXXX.zip`, so saving two checkpoints with the same epoch overwrites the
-earlier file.
+The directory is created if it does not exist. Saving two checkpoints with the
+same prefix and same epoch or step overwrites the earlier file. The trainer
+uses step-based names for scheduled saves so multiple saves within one epoch
+do not collide.
 
 ### `load(path)` (classmethod)
 
@@ -111,6 +115,7 @@ Checkpoint(
         "config": {
             "num_epochs": config.num_epochs,
             "log_interval": config.log_interval,
+            "save_strategy": config.save_strategy,
         },
         "metrics_history": metrics_history,
     },
@@ -127,7 +132,7 @@ training and validation loss in `metadata`.
 ## Resuming
 
 ```python
-restored = Checkpoint.load("./checkpoints/epoch_0003.zip")
+restored = Checkpoint.load("./checkpoints/step_00000003.zip")
 config = TrainConfig(num_epochs=10, checkpoint_dir="./checkpoints")
 
 result = trainer(

@@ -428,7 +428,7 @@ metrics = [
 config = TrainConfig(
     num_epochs=10,
     log_interval=10,
-    checkpoint_interval=1,
+    save_strategy={"epoch": 1},
     checkpoint_dir="./checkpoints"
 )
 
@@ -466,7 +466,7 @@ Configuration dataclass for training hyperparameters.
 |-----------|------|---------|-------------|
 | `num_epochs` | `int` | `10` | Number of training epochs |
 | `log_interval` | `int` | `10` | Logging frequency (every N steps) |
-| `checkpoint_interval` | `int` | `1` | Checkpoint saving frequency (every N epochs) |
+| `save_strategy` | `dict[str, int] or None` | `{"epoch": 1}` | Save every N epochs and/or N global steps; `{}` disables scheduled saves |
 | `checkpoint_dir` | `Optional[str]` | `None` | Directory to save checkpoints |
 
 #### `Checkpoint`
@@ -746,7 +746,7 @@ val_loader = NumpyDataLoader(
 config = TrainConfig(
     num_epochs=5,
     log_interval=10,
-    checkpoint_interval=1,
+    save_strategy={"epoch": 1},
     checkpoint_dir="./checkpoints"
 )
 
@@ -809,7 +809,7 @@ from pathlib import Path
 from xhaiku.training_tools import Checkpoint, trainer, TrainConfig
 
 # Load checkpoint
-checkpoint_path = Path("./checkpoints/epoch_0003.zip")
+checkpoint_path = Path("./checkpoints/step_00000003.zip")
 resumed_checkpoint = Checkpoint.load(checkpoint_path)
 
 print(f"Resuming from epoch {resumed_checkpoint.epoch}, step {resumed_checkpoint.step}")
@@ -1053,7 +1053,7 @@ python -m pytest tests -q
 
 **Issue: Memory usage is high during training**
 - Reduce batch size in your dataloaders
-- Reduce checkpoint saving frequency (`checkpoint_interval`)
+- Reduce checkpoint saving frequency by increasing the `save_strategy` interval
 - Reduce model size; xhaiku does not implement model parallelism or gradient checkpointing
 
 ## License

@@ -72,7 +72,7 @@ Example:
 from pathlib import Path
 from xhaiku.training_tools import Checkpoint
 
-path = Path("./checkpoints/epoch_0003.zip")
+path = Path("./checkpoints/step_00000003.zip")
 print(path.exists())
 restored = Checkpoint.load(path)
 ```
@@ -207,9 +207,9 @@ loader. The first epoch consumes it, so later epochs see no batches. Use
 
 ## `ValueError` for logging configuration
 
-`log_interval` must be `None` or a positive integer, and
-`checkpoint_interval` must be a positive integer. Use `log_interval=None` to
-disable per-step logs while retaining epoch summaries.
+`log_interval` must be `None` or a positive integer. `save_strategy` accepts
+positive epoch and/or global-step intervals. Use `log_interval=None` to disable
+per-step logs while retaining epoch summaries.
 
 ## `distributed_trainer` raises `NotImplementedError`
 
@@ -306,7 +306,7 @@ accelerator. See the [JAX installation guide](https://docs.jax.dev/en/latest/ins
 
 - Reduce the batch size in your loader.
 - Reduce the number of batches per epoch.
-- Save checkpoints less often by increasing `checkpoint_interval`.
+- Save checkpoints less often by increasing the `save_strategy` interval.
 - Avoid retaining large Python lists of device arrays.
 - Use a smaller model or gradient accumulation in a custom training loop.
 

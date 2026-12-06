@@ -15,7 +15,7 @@ from pathlib import Path
 
 from xhaiku.training_tools import Checkpoint, TrainConfig, trainer
 
-checkpoint_path = Path("./checkpoints/epoch_0003.zip")
+checkpoint_path = Path("./checkpoints/step_00000003.zip")
 restored = Checkpoint.load(checkpoint_path)
 
 print(restored.epoch)  # 3
@@ -31,7 +31,7 @@ reach, not the number of additional epochs.
 config = TrainConfig(
     num_epochs=10,          # run through epoch 10
     log_interval=10,
-    checkpoint_interval=1,
+    save_strategy={"epoch": 1},
     checkpoint_dir="./checkpoints",
 )
 ```
@@ -58,7 +58,7 @@ the restored parameters.
 ## Complete example
 
 This example matches the [Basic MLP example](../examples/basic-mlp.md). Run
-that example first to create `./checkpoints/epoch_0003.zip`, then run this
+that example first to create `./checkpoints/step_00000003.zip`, then run this
 script from the same directory. The model architecture must match the saved
 parameters.
 
@@ -107,12 +107,12 @@ model = transform(rng, input_shape=(1, 784))(MLP)
 train_fn = make_train_fn(model)
 optimizer = optax.adam(1e-3)
 
-restored = Checkpoint.load("./checkpoints/epoch_0003.zip")
+restored = Checkpoint.load("./checkpoints/step_00000003.zip")
 
 config = TrainConfig(
     num_epochs=10,
     log_interval=10,
-    checkpoint_interval=1,
+    save_strategy={"epoch": 1},
     checkpoint_dir="./checkpoints",
 )
 
@@ -142,9 +142,10 @@ print(f"Finished at epoch {result.epoch}, step {result.step}")
 
 ## Important details
 
-- The checkpoint filename is based on the epoch: `epoch_0003.zip` corresponds
-  to `epoch == 3`.
-- Saving another checkpoint with the same epoch overwrites the file.
+- Scheduled checkpoint filenames use the global step: `step_00000003.zip`
+  corresponds to `step == 3`. The epoch-boundary save in the Basic MLP example
+  also has `epoch == 3`.
+- Saving another checkpoint with the same global step overwrites the file.
 - The final checkpoint uses `epoch=config.num_epochs`.
 - If `config.num_epochs` is less than or equal to `restored.epoch`, the loop
   performs no training and returns a final checkpoint with the configured epoch.

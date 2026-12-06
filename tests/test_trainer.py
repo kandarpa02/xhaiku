@@ -552,7 +552,7 @@ def test_checkpoint_save_and_load_resume(tmp_path):
             checkpoint_dir=str(tmp_path),
         ),
     )
-    restored = Checkpoint.load(tmp_path / "epoch_0001.zip")
+    restored = Checkpoint.load(tmp_path / "step_00000001.zip")
     assert restored.epoch == 1
     assert restored.step == 1
     assert restored.optimizer_state is not None

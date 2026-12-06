@@ -17,7 +17,7 @@ from xhaiku.training_tools import TrainConfig
 config = TrainConfig(
     num_epochs=10,
     log_interval=10,
-    checkpoint_interval=1,
+    save_strategy={"epoch": 1},
     checkpoint_dir="./checkpoints",
 )
 ```
@@ -26,9 +26,37 @@ config = TrainConfig(
 | --- | --- | --- |
 | `num_epochs` | `10` | The loop runs from `checkpoint.epoch` to `num_epochs - 1`. This is a total target, not an increment. |
 | `log_interval` | `None` | Print a step log every N batches when set to a positive integer. `None` disables step logs. |
-| `checkpoint_interval` | `1` | Save every N epochs when `checkpoint_dir` is set. Must be positive. |
+| `save_strategy` | `{"epoch": 1}` | Independent epoch and/or global-step save intervals. `{}` disables scheduled saves. |
 | `checkpoint_dir` | `None` | Directory passed to `Checkpoint.save`. `None` disables disk writes. |
 | `show_progress` | `True` | Display a tqdm progress bar per training epoch. Set `False` to disable rendering. |
+
+## Save strategy
+
+`save_strategy` accepts independent `"epoch"` and `"step"` schedules:
+
+```python
+# Every epoch (default)
+save_strategy={"epoch": 1}
+
+# Every 1000 global training steps
+save_strategy={"step": 1000}
+
+# Both schedules; a coincident trigger produces one final archive
+save_strategy={"step": 1000, "epoch": 1}
+
+# Disable scheduled saves
+save_strategy={}
+```
+
+Values must be positive integers. Unknown keys and invalid values raise
+`ValueError`. Step triggers use the global `checkpoint.step`, including when
+resuming. Epoch saves occur after validation. Step saves occur immediately
+after the corresponding training batch and do not include the current epoch's
+validation result. Scheduled filenames are `step_XXXXXXXX.zip`, avoiding
+collisions between multiple saves in one epoch.
+
+See [Checkpoint management](../guides/checkpoints.md) for resume semantics and
+filenames.
 
 ## Model configuration
 

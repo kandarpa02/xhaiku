@@ -121,7 +121,7 @@ configuration, metrics history, and completion metadata.
 - `ValueError` if `dataloaders` is empty.
 - `ValueError` if `checkpoint` is `None`.
 - `ValueError` if `log_interval` is not `None` or a positive integer.
-- `ValueError` if `checkpoint_interval` is not a positive integer.
+- `ValueError` if `save_strategy` contains unknown keys or non-positive values.
 
 The trainer compiles one training step containing the forward pass, backward
 pass, optimizer update, and parameter update. Evaluation uses a separate JIT
@@ -216,16 +216,16 @@ host-side. See [Data loading](../guides/data-loading.md).
 class TrainConfig:
     num_epochs: int = 10
     log_interval: Optional[int] = None
-    checkpoint_interval: int = 1
     checkpoint_dir: Optional[str] = None
     show_progress: bool = True
+    save_strategy: dict[str, int] | None = None
 ```
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
 | `num_epochs` | `int` | `10` | Total target epoch count. |
 | `log_interval` | `int or None` | `None` | Print a step log every N batches when set to a positive integer. `None` disables step logs. |
-| `checkpoint_interval` | `int` | `1` | Save every N epochs when `checkpoint_dir` is set. Must be positive. |
+| `save_strategy` | `dict[str, int] or None` | `{"epoch": 1}` | Save every N epochs and/or N global steps. `{}` disables scheduled saves. |
 | `show_progress` | `bool` | `True` | Display a tqdm progress bar per training epoch. |
 | `checkpoint_dir` | `str or None` | `None` | Directory for checkpoint archives. `None` disables saving. |
 
@@ -280,11 +280,13 @@ Returns `dataclasses.asdict(self)`.
 ### `Checkpoint.save`
 
 ```python
-save(directory) -> pathlib.Path
+save(directory, *, prefix="epoch") -> pathlib.Path
 ```
 
-Creates `directory` if needed, writes `epoch_XXXX.zip`, and returns the path.
-The archive contains one `checkpoint.bin` entry with a pickled dictionary.
+Creates `directory` if needed, writes `epoch_XXXX.zip` by default, and returns
+the path. `prefix="step"` writes `step_XXXXXXXX.zip` using the checkpoint's
+global step. The archive contains one `checkpoint.bin` entry with a pickled
+dictionary.
 
 ### `Checkpoint.load`
 
