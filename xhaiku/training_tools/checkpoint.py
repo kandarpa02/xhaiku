@@ -1,4 +1,4 @@
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 import pickle
 import zipfile
@@ -10,16 +10,19 @@ from ..typing import PyTree
 class Checkpoint:
     """Container for the state needed to resume a training run.
 
-    A checkpoint stores model parameters along with optional optimizer and
-    scheduler state, training progress, and arbitrary user-defined data.
-    It can be updated incrementally, converted to a dictionary, and persisted
-    to disk as a compressed, pickled archive.
+    A checkpoint stores model parameters along with optional optimizer state,
+    training progress, and arbitrary user-defined data. It can be updated
+    incrementally, converted to a dictionary, and persisted to disk as a
+    compressed, pickled archive.
+
+    Learning-rate schedule state is part of the optimizer state produced by
+    Optax (for example, ``ScaleByScheduleState.count``), so it is saved and
+    restored with ``optimizer_state`` automatically.
 
     Attributes:
         params: Model parameters or other primary training state.
-        optimizer_state: Optional state of the optimizer.
-        scheduler_state: Optional state of the learning-rate scheduler or
-            other training scheduler.
+        optimizer_state: Optional state of the optimizer, including any
+            learning-rate schedule counters maintained by Optax.
         step: Current training step.
         epoch: Current training epoch.
         extras: Additional application-specific state to persist.
@@ -42,7 +45,6 @@ class Checkpoint:
     """
     params: PyTree
     optimizer_state: PyTree | None = None
-    scheduler_state: PyTree | None = None
 
     step: int = 0
     epoch: int = 0
@@ -55,7 +57,6 @@ class Checkpoint:
         *,
         params=None,
         optimizer_state=None,
-        scheduler_state=None,
         step=None,
         epoch=None,
         extras=None,
@@ -65,9 +66,6 @@ class Checkpoint:
 
         if optimizer_state is not None:
             self.optimizer_state = optimizer_state
-
-        if scheduler_state is not None:
-            self.scheduler_state = scheduler_state
 
         if step is not None:
             self.step = step
@@ -79,7 +77,12 @@ class Checkpoint:
             self.extras = extras
 
     def to_dict(self):
-        return asdict(self)
+        """Return the checkpoint fields as a dictionary.
+
+        Values are kept as-is so pytrees such as the optimizer state retain
+        their exact structure and types when pickled.
+        """
+        return {field_.name: getattr(self, field_.name) for field_ in fields(self)}
 
     def save(self, directory, *, prefix="epoch"):
         """Save the checkpoint and return its path.
@@ -111,9 +114,26 @@ class Checkpoint:
 
     @classmethod
     def load(cls, path):
+        """Load a checkpoint archive.
+
+        Older archives may contain a ``scheduler_state`` entry from before
+        Optax's optimizer state was treated as the canonical scheduler state.
+        Unknown entries are ignored so those archives remain loadable.
+        """
         with zipfile.ZipFile(path, "r") as z:
             data = z.read("checkpoint.bin")
 
         state = pickle.loads(data)
 
-        return cls(**state)
+        if isinstance(state, cls):
+            return state
+        if not isinstance(state, dict):
+            raise TypeError(
+                "Checkpoint payload must be a dictionary of checkpoint fields."
+            )
+
+        field_names = {field_.name for field_ in fields(cls)}
+        compatible_state = {
+            name: value for name, value in state.items() if name in field_names
+        }
+        return cls(**compatible_state)

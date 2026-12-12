@@ -13,8 +13,7 @@ run. It is also the return value of `trainer`.
 | Field | Type | Default | Purpose |
 | --- | --- | --- | --- |
 | `params` | `PyTree` | required | Model parameters. |
-| `optimizer_state` | `PyTree or None` | `None` | Optimizer state. |
-| `scheduler_state` | `PyTree or None` | `None` | Scheduler state carried through training and saves. |
+| `optimizer_state` | `PyTree or None` | `None` | Optimizer state, including schedule counters. |
 | `step` | `int` | `0` | Global training step. |
 | `epoch` | `int` | `0` | Current epoch. |
 | `extras` | `dict` | `{}` | Application-specific data, including metrics history. |
@@ -36,12 +35,14 @@ checkpoint.update(
 )
 ```
 
-Supported fields are `params`, `optimizer_state`, `scheduler_state`, `step`,
-`epoch`, and `extras`. `metadata` is not accepted by `update`.
+Supported fields are `params`, `optimizer_state`, `step`, `epoch`, and `extras`.
+`metadata` is not accepted by `update`.
 
 ### `to_dict()`
 
-Returns a dictionary representation using `dataclasses.asdict`.
+Returns a shallow dictionary of the checkpoint fields. Pytrees such as the
+optimizer state are kept as-is so their exact structure and types survive
+pickling.
 
 ```python
 state = checkpoint.to_dict()
@@ -72,6 +73,10 @@ Reads a checkpoint archive and returns a new `Checkpoint`:
 restored = Checkpoint.load("./checkpoints/epoch_0005.zip")
 ```
 
+Archives created before schedule state was consolidated into
+`optimizer_state` may contain a `scheduler_state` entry. It is ignored on load,
+so older checkpoints remain readable.
+
 ## File format
 
 A checkpoint is a ZIP archive containing one entry named `checkpoint.bin`:
@@ -99,7 +104,6 @@ The trainer reads:
 - `checkpoint.epoch`
 - `checkpoint.step`
 - `checkpoint.extras["metrics_history"]`
-- `checkpoint.scheduler_state` (carried into new checkpoints)
 
 It does not read or preserve arbitrary `extras` or `metadata`. The returned
 checkpoint contains:
@@ -108,7 +112,6 @@ checkpoint contains:
 Checkpoint(
     params=params,
     optimizer_state=opt_state,
-    scheduler_state=checkpoint.scheduler_state,
     step=global_step,
     epoch=config.num_epochs,
     extras={

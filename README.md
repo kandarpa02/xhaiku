@@ -30,7 +30,7 @@ A high-level, hassle-free machine learning library built on top of DeepMind's Ha
 - **High-Level Training Loop**: Comprehensive trainer that handles training loops, metrics computation, and checkpointing automatically
 - **Grain-Backed Data Loading**: NumPy, NPY, and NPZ sources with deterministic shuffling, batching, prefetching, and JIT-compiled JAX batch transforms
 - **Comprehensive Metrics System**: Keras-like metric classes for tracking accuracy, loss, and custom metrics during training
-- **Checkpoint Management**: Built-in checkpoint saving and loading with optimizer and scheduler state persistence
+- **Checkpoint Management**: Built-in checkpoint saving and loading with complete optimizer state, including learning-rate schedule counters
 - **Type Safety**: Comprehensive type annotations using JAX and Haiku types
 - **JAX Integration**: Full compatibility with JAX transformations (jit, vmap, grad)
 - **Flexible Training State**: Support for custom optimizer states and application-specific checkpoint data
@@ -138,7 +138,6 @@ from xhaiku.training_tools import Checkpoint
 checkpoint = Checkpoint(
     params=model.params,
     optimizer_state=optimizer_state,
-    scheduler_state=scheduler_state,
     step=1000,
     epoch=5,
     extras={"learning_rate": 1e-3},
@@ -478,8 +477,7 @@ A comprehensive checkpoint container for saving and resuming training runs.
 | Attribute | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `params` | `PyTree` | Required | Model parameters |
-| `optimizer_state` | `PyTree \| None` | `None` | Optimizer state (if applicable) |
-| `scheduler_state` | `PyTree \| None` | `None` | Learning rate scheduler state |
+| `optimizer_state` | `PyTree \| None` | `None` | Optimizer state, including schedule counters |
 | `step` | `int` | `0` | Current training step |
 | `epoch` | `int` | `0` | Current epoch number |
 | `extras` | `dict` | `{}` | Application-specific data (e.g., metrics history) |
@@ -914,22 +912,20 @@ def jitted_forward(x, params):
 ### Using Custom Schedulers
 
 ```python
-from functools import partial
-
-# Create a learning rate schedule
+# Create a learning rate schedule and optimizer
 schedule_fn = optax.exponential_decay(
     init_value=1e-3,
     transition_steps=1000,
     decay_rate=0.96
 )
+optimizer = optax.adam(learning_rate=schedule_fn)
+optimizer_state = optimizer.init(model.params)
 
-# Store in checkpoint
-scheduler_state = {"step": 0}
-
+# Optax tracks the schedule counter inside optimizer_state, so saving the
+# checkpoint preserves the schedule position automatically.
 checkpoint = Checkpoint(
     params=model.params,
-    optimizer_state=opt_state,
-    scheduler_state=scheduler_state,
+    optimizer_state=optimizer_state,
     step=1000
 )
 ```

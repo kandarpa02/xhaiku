@@ -7,8 +7,10 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import optax
+import pickle
 import pytest
 import sys
+import zipfile
 
 from xhaiku import transform
 from xhaiku.training_tools import Accuracy, Checkpoint, TrainConfig, trainer
@@ -584,6 +586,110 @@ def test_checkpoint_resume_and_optimizer_state():
     assert resumed.step == 3
     assert resumed.epoch == 3
     assert len(resumed.extras["metrics_history"]) == 3
+
+
+def assert_trees_equal(left, right):
+    left_leaves, left_structure = jax.tree_util.tree_flatten(left)
+    right_leaves, right_structure = jax.tree_util.tree_flatten(right)
+    assert left_structure == right_structure
+    for left_leaf, right_leaf in zip(left_leaves, right_leaves):
+        np.testing.assert_array_equal(left_leaf, right_leaf)
+
+
+def test_checkpoint_round_trip_preserves_optimizer_and_scheduler_state(tmp_path):
+    params = {"w": jnp.array([1.0, 2.0])}
+    schedule = optax.exponential_decay(
+        1e-2, transition_steps=2, decay_rate=0.5
+    )
+    optimizer = optax.adam(schedule)
+    opt_state = optimizer.init(params)
+
+    grad_fn = jax.grad(lambda p: jnp.sum(p["w"] ** 2))
+    for _ in range(3):
+        updates, opt_state = optimizer.update(grad_fn(params), opt_state, params)
+        params = optax.apply_updates(params, updates)
+
+    assert int(opt_state[0].count) == 3
+    assert int(opt_state[1].count) == 3
+
+    path = Checkpoint(params=params, optimizer_state=opt_state).save(tmp_path)
+    restored = Checkpoint.load(path)
+
+    assert int(restored.optimizer_state[0].count) == 3
+    assert int(restored.optimizer_state[1].count) == 3
+    assert_trees_equal(restored.optimizer_state, opt_state)
+    assert_trees_equal(restored.params, params)
+
+    # The restored state produces the same next update as the original state.
+    updates, expected_state = optimizer.update(
+        grad_fn(params), opt_state, params
+    )
+    restored_updates, restored_state = optimizer.update(
+        grad_fn(restored.params), restored.optimizer_state, restored.params
+    )
+    assert_trees_equal(restored_state, expected_state)
+    assert_trees_equal(
+        optax.apply_updates(restored.params, restored_updates),
+        optax.apply_updates(params, updates),
+    )
+
+
+def test_checkpoint_load_accepts_legacy_scheduler_state(tmp_path):
+    params = {"w": jnp.array([1.0])}
+    optimizer = optax.sgd(1e-2)
+    legacy_state = {
+        "params": params,
+        "optimizer_state": optimizer.init(params),
+        "scheduler_state": {"step": 99},
+        "step": 4,
+        "epoch": 2,
+        "extras": {"metrics_history": []},
+        "metadata": {"legacy": True},
+    }
+    path = tmp_path / "legacy.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("checkpoint.bin", pickle.dumps(legacy_state))
+
+    restored = Checkpoint.load(path)
+
+    assert restored.step == 4
+    assert restored.epoch == 2
+    assert restored.metadata == {"legacy": True}
+    assert not hasattr(restored, "scheduler_state")
+    assert_trees_equal(restored.optimizer_state, legacy_state["optimizer_state"])
+
+
+def test_trainer_resume_preserves_scheduler_count(tmp_path):
+    model, _, _, train = make_setup()
+    schedule = optax.exponential_decay(
+        1e-2, transition_steps=2, decay_rate=0.5
+    )
+    optimizer = optax.sgd(schedule)
+    checkpoint = Checkpoint(
+        params=model.params,
+        optimizer_state=optimizer.init(model.params),
+    )
+
+    trainer(
+        make_train(model),
+        optimizer,
+        [train],
+        checkpoint,
+        config=TrainConfig(num_epochs=1, checkpoint_dir=str(tmp_path)),
+    )
+    saved = Checkpoint.load(tmp_path / "step_00000001.zip")
+    assert int(saved.optimizer_state[1].count) == 1
+
+    resumed = trainer(
+        make_train(model),
+        optimizer,
+        [train],
+        saved,
+        config=TrainConfig(num_epochs=2),
+    )
+    assert resumed.step == 2
+    assert int(resumed.optimizer_state[1].count) == 2
+    assert not hasattr(resumed, "scheduler_state")
 
 
 def test_scalar_and_named_loss_output():

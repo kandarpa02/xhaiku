@@ -236,7 +236,6 @@ class TrainConfig:
 class Checkpoint:
     params: PyTree
     optimizer_state: PyTree | None = None
-    scheduler_state: PyTree | None = None
     step: int = 0
     epoch: int = 0
     extras: dict = field(default_factory=dict)
@@ -246,8 +245,7 @@ class Checkpoint:
 | Attribute | Type | Default | Description |
 | --- | --- | --- | --- |
 | `params` | `PyTree` | required | Model parameters. |
-| `optimizer_state` | `PyTree or None` | `None` | Optimizer state. |
-| `scheduler_state` | `PyTree or None` | `None` | Scheduler state carried through checkpoints. |
+| `optimizer_state` | `PyTree or None` | `None` | Optimizer state, including any learning-rate schedule counter. |
 | `step` | `int` | `0` | Global training step. |
 | `epoch` | `int` | `0` | Current epoch. |
 | `extras` | `dict` | `{}` | Application-specific data, including metrics history. |
@@ -260,7 +258,6 @@ update(
     *,
     params=None,
     optimizer_state=None,
-    scheduler_state=None,
     step=None,
     epoch=None,
     extras=None,
@@ -275,7 +272,8 @@ Updates the supplied fields in place. `metadata` is not accepted.
 to_dict() -> dict
 ```
 
-Returns `dataclasses.asdict(self)`.
+Returns a shallow dictionary of the checkpoint fields. Pytrees such as the
+optimizer state are preserved as-is.
 
 ### `Checkpoint.save`
 
@@ -296,7 +294,8 @@ load(path) -> Checkpoint
 ```
 
 Reads an `epoch_XXXX.zip` archive and returns a `Checkpoint`. Uses
-`pickle.loads`; only load trusted files.
+`pickle.loads`; only load trusted files. Unknown legacy entries such as
+`scheduler_state` are ignored.
 
 ## Metrics
 

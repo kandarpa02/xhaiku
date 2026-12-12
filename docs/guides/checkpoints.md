@@ -5,8 +5,9 @@ description: Save, load, update, and inspect xhaiku checkpoints.
 
 # Checkpoint management
 
-`Checkpoint` stores parameters, optimizer state, scheduler state, progress, and
-arbitrary application data.
+`Checkpoint` stores parameters, optimizer state, progress, and arbitrary
+application data. Optax's optimizer state includes any learning-rate schedule
+counters, so they are saved and restored automatically.
 
 ## Create a checkpoint
 
@@ -16,7 +17,6 @@ from xhaiku.training_tools import Checkpoint
 checkpoint = Checkpoint(
     params=model.params,
     optimizer_state=optimizer.init(model.params),
-    scheduler_state={"step": 0},
     step=0,
     epoch=0,
     extras={"run_name": "mlp-baseline"},
@@ -129,7 +129,6 @@ print(restored.extras)
 checkpoint.update(
     params=new_params,
     optimizer_state=new_optimizer_state,
-    scheduler_state=new_scheduler_state,
     step=1001,
     epoch=5,
     extras={"metrics_history": history},
@@ -148,7 +147,9 @@ checkpoint.metadata["note"] = "manually updated"
 state = checkpoint.to_dict()
 ```
 
-This uses `dataclasses.asdict` and recursively converts dataclass fields.
+This returns a shallow dictionary of the checkpoint fields. Pytrees such as
+the optimizer state are kept as-is so their exact structure and types survive
+pickling.
 
 ## Inspect the archive
 
@@ -171,9 +172,13 @@ The payload is a pickle of the dictionary returned by `to_dict()`.
 
 ## Scheduler state
 
-The trainer carries `checkpoint.scheduler_state` into every checkpoint it
-creates, but it does not update or apply that state. If you use a learning-rate
-schedule, manage the schedule in your optimizer or in a wrapper around it.
+Learning-rate schedules are managed by Optax. The schedule counter is stored
+inside `optimizer_state` (for example, `ScaleByScheduleState.count`), so no
+separate scheduler field is needed. Save and load the checkpoint normally and
+the schedule continues where it left off.
+
+Older checkpoint archives that contain a `scheduler_state` entry still load;
+the obsolete entry is ignored.
 
 ## Custom extras and metadata
 
@@ -192,8 +197,7 @@ result.save("./checkpoints")
 The returned checkpoint contains:
 
 - Final `params`
-- Final `optimizer_state`
-- `scheduler_state` copied from the input checkpoint
+- Final `optimizer_state`, including any schedule counter
 - `step`: total training steps
 - `epoch`: `config.num_epochs`
 - `extras["config"]`: `num_epochs`, `log_interval`, and `save_strategy`

@@ -182,7 +182,6 @@ A checkpoint can be created with any of these fields:
 Checkpoint(
     params=params,
     optimizer_state=opt_state,
-    scheduler_state=None,
     step=0,
     epoch=0,
     extras={},
@@ -190,9 +189,10 @@ Checkpoint(
 )
 ```
 
-The trainer reads `params`, `optimizer_state`, `epoch`, `step`,
-`scheduler_state`, and `extras["metrics_history"]`. It does not preserve other
-extras or metadata.
+The trainer reads `params`, `optimizer_state`, `epoch`, `step`, and
+`extras["metrics_history"]`. It does not preserve other extras or metadata.
+Optax's `optimizer_state` includes any learning-rate schedule counter, so
+schedule progress is restored automatically.
 
 ## Device selection
 

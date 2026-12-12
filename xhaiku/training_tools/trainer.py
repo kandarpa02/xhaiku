@@ -307,7 +307,6 @@ def trainer(
             optimizer_state=opt_state,
             step=global_step,
             epoch=epoch_number,
-            scheduler_state=checkpoint.scheduler_state,
             extras={
                 "config": {
                     "num_epochs": config.num_epochs,
@@ -472,7 +471,6 @@ def trainer(
     return Checkpoint(
         params=params,
         optimizer_state=opt_state,
-        scheduler_state=checkpoint.scheduler_state,
         step=global_step,
         epoch=config.num_epochs,
         extras={

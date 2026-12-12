@@ -282,9 +282,8 @@ positive epoch and/or global-step intervals.
 
 - It does not shuffle, batch, prefetch, or otherwise manage data itself. Use
   `xhaiku.data.NumpyDataLoader` for a Grain-backed data pipeline.
-- It does not create optimizers or learning-rate schedules.
-- It does not apply `checkpoint.scheduler_state`; it only carries it into saved
-  checkpoints.
+- It does not create optimizers or learning-rate schedules. Optax keeps any
+  schedule counter in `optimizer_state`, which the trainer saves and restores.
 - It does not perform early stopping or best-model selection.
 - It does not preserve arbitrary `checkpoint.extras` or
   `checkpoint.metadata` in the returned checkpoint.
